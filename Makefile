@@ -61,6 +61,11 @@ K8S_NS      := objectstore
 KUBECTL     ?= kubectl
 
 k8s-up:          ## deploy to Kubernetes, wait until ready (K8S_OVERLAY=minikube or minikube-nodeport)
+	@# A just-enabled ingress addon rejects Ingress objects until its admission webhook is up.
+	@if [ "$(K8S_OVERLAY)" = minikube ]; then \
+		echo "waiting for the ingress controller..."; \
+		$(KUBECTL) -n ingress-nginx wait --for=condition=ready pod \
+			-l app.kubernetes.io/component=controller --timeout=180s || exit 1; fi
 	$(KUBECTL) apply -k k8s/overlays/$(K8S_OVERLAY)
 	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/controller --timeout=300s
 	@until [ "$$($(KUBECTL) -n $(K8S_NS) get statefulset worker -o jsonpath='{.status.readyReplicas}')" -ge 4 ] 2>/dev/null; do \
