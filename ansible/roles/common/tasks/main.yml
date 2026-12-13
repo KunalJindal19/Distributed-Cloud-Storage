@@ -1,0 +1,27 @@
+# Packages the build, the tests and the deployment need on the VM.
+- name: Install build and test tools (JDK 21, Maven, make, curl, jq, git, Ansible)
+  become: true
+  ansible.builtin.apt:
+    name:
+      - openjdk-21-jdk
+      - maven
+      - make
+      - curl
+      - jq
+      - git
+      - ansible
+      - acl                  # lets Ansible run tasks as the jenkins user
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check that Docker, kubectl and minikube are installed
+  ansible.builtin.command: "sh -c 'command -v {{ item }}'"
+  loop: [docker, kubectl, minikube]
+  changed_when: false
+  register: tools
+  failed_when: tools.rc != 0
+
+- name: Check that this user can use Docker without sudo (minikube's docker driver needs it)
+  ansible.builtin.command: docker info --format '{% raw %}{{.ServerVersion}}{% endraw %}'
+  changed_when: false

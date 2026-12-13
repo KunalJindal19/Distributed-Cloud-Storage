@@ -1,0 +1,37 @@
+# The cluster: running, with the addons the object store needs, and its hostname resolvable.
+- name: Read minikube's state
+  ansible.builtin.command: minikube status --output json
+  register: minikube_status
+  changed_when: false
+  failed_when: false
+
+- name: Start minikube if it is not running
+  ansible.builtin.command: >
+    minikube start --cpus {{ minikube_cpus }} --memory {{ minikube_memory }}
+  when: >
+    minikube_status.rc != 0 or
+    (minikube_status.stdout | from_json).Host | default('') != 'Running' or
+    (minikube_status.stdout | from_json).APIServer | default('') != 'Running'
+
+- name: Enable the addons (one per command)
+  ansible.builtin.command: "minikube addons enable {{ item }}"
+  loop: [metrics-server, ingress]
+  changed_when: false
+
+- name: Wait for the ingress controller (its admission webhook must be up before Ingresses are created)
+  ansible.builtin.command: >
+    kubectl -n ingress-nginx wait --for=condition=ready pod
+    -l app.kubernetes.io/component=controller --timeout=300s
+  changed_when: false
+
+- name: Read minikube's IP
+  ansible.builtin.command: minikube ip
+  register: minikube_ip
+  changed_when: false
+
+- name: Resolve {{ ingress_host }} to minikube (the IP can change when minikube restarts)
+  become: true
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ ingress_host | regex_escape }}$'
+    line: "{{ minikube_ip.stdout }} {{ ingress_host }}"

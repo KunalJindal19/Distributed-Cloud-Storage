@@ -1,0 +1,24 @@
+# Settings shared by every role. Override any of them with -e name=value.
+
+# The repository checkout the playbooks deploy from (the Jenkins workspace, or your clone).
+repo_dir: "{{ playbook_dir | dirname }}"
+
+# Docker Hub repository and the image tag to deploy (Jenkins passes the commit's tag).
+image_repo: kunaljindal19
+image_tag: "5.2.0"
+
+# Kubernetes
+k8s_namespace: objectstore
+k8s_overlay: minikube            # minikube (Ingress) or minikube-nodeport
+k8s_min_workers: 4
+ingress_host: objectstore.local
+rollout_timeout: 600s
+
+# minikube (sized for a VM with ~8 GB of RAM)
+minikube_cpus: 4
+minikube_memory: 6g
+minikube_user: "{{ lookup('env', 'SUDO_USER') | default(lookup('env', 'USER'), true) }}"
+
+# Jenkins runs on the same machine
+jenkins_user: jenkins
+jenkins_home: /var/lib/jenkins

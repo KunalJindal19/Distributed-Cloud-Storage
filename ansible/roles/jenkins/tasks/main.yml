@@ -1,0 +1,60 @@
+# Lets the Jenkins service build images, push them and deploy to minikube. Jenkins itself is installed
+# from its apt repository (see docs/devops.md); this role only configures what the pipeline needs.
+- name: Check that the jenkins user exists
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ jenkins_user }}"
+  register: jenkins_account
+  failed_when: false
+
+- name: Configure Jenkins for the pipeline
+  when: jenkins_account.ansible_facts.getent_passwd is defined
+  block:
+    - name: Let jenkins use Docker
+      become: true
+      ansible.builtin.user:
+        name: "{{ jenkins_user }}"
+        groups: docker
+        append: true
+      notify: Restart Jenkins
+
+    # minikube's kubeconfig points at certificate files in this user's home, which jenkins cannot read;
+    # a flattened copy embeds them. Re-run this role when minikube is recreated or its IP changes.
+    - name: Export a self-contained kubeconfig for the minikube cluster
+      ansible.builtin.command: kubectl config view --flatten --minify --context minikube
+      register: flat_kubeconfig
+      changed_when: false
+
+    - name: Create jenkins' .kube directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ jenkins_home }}/.kube"
+        state: directory
+        owner: "{{ jenkins_user }}"
+        group: "{{ jenkins_user }}"
+        mode: "0700"
+
+    - name: Give jenkins the kubeconfig
+      become: true
+      ansible.builtin.copy:
+        content: "{{ flat_kubeconfig.stdout }}\n"
+        dest: "{{ jenkins_home }}/.kube/config"
+        owner: "{{ jenkins_user }}"
+        group: "{{ jenkins_user }}"
+        mode: "0600"
+
+    # make publish builds linux/amd64 and linux/arm64. On an arm64 VM the amd64 images need QEMU
+    # (registered in the kernel: repeat after a reboot, which this role does when re-run).
+    - name: Register QEMU so this machine can build images for the other architecture
+      ansible.builtin.command: docker run --privileged --rm tonistiigi/binfmt --install amd64,arm64
+      changed_when: false
+
+    - name: Create jenkins' multi-architecture buildx builder
+      become: true
+      become_user: "{{ jenkins_user }}"
+      ansible.builtin.shell: |
+        docker buildx inspect multi >/dev/null 2>&1 || docker buildx create --name multi --driver docker-container
+        docker buildx use multi
+        docker buildx inspect --bootstrap multi | grep -i platforms
+      register: builder
+      changed_when: false
