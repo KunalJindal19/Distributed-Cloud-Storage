@@ -20,8 +20,9 @@ k8s/
 ## Run it
 
 ```bash
-minikube start --cpus 4 --memory 8g                    # add --cni=calico to enforce the network policies
-minikube addons enable metrics-server ingress
+minikube start --cpus 4 --memory 6g                    # add --cni=calico to enforce the network policies
+minikube addons enable metrics-server                  # one addon per command
+minikube addons enable ingress
 make k8s-up                                            # = kubectl apply -k k8s/overlays/minikube, then waits
 echo "$(minikube ip) objectstore.local" | sudo tee -a /etc/hosts
 # open http://objectstore.local/app   (admin@gmail.com / admin123)

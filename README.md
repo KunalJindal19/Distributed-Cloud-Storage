@@ -88,7 +88,8 @@ StatefulSet with a volume per pod behind a headless Service, an autoscaler for t
 Ingress that exposes only the controller's public paths. See [`k8s/README.md`](k8s/README.md).
 
 ```bash
-minikube start --cpus 4 --memory 8g && minikube addons enable metrics-server ingress
+minikube start --cpus 4 --memory 6g
+minikube addons enable metrics-server && minikube addons enable ingress
 make k8s-up            # kubectl apply -k k8s/overlays/minikube, then waits until every pod is ready
 ```
 
