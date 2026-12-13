@@ -1,0 +1,106 @@
+# The workers (DataNodes): one StatefulSet, any number of replicas.
+#
+# - Pod worker-N always gets WORKER_ID=worker-N and always the same PVC (data-worker-N), so the
+#   /data/VERSION safeguard (a volume belongs to one worker) keeps working.
+# - A restarted pod is a new process with the same id and disk: the protocol's quick-restart path
+#   (new boot id, new epoch, new fence, resync), with no repair if it is back within DEAD_AFTER.
+# - Each worker is addressed individually (uploads, downloads and repair copies go to a specific
+#   worker), so the governing Service is HEADLESS: every pod gets its own DNS name,
+#   worker-N.worker.objectstore.svc.cluster.local, and a new pod gets one automatically.
+# - replicas is deliberately NOT set here: the HorizontalPodAutoscaler (worker-hpa.yaml) owns it.
+#   Setting it here would make every "kubectl apply" reset the count, possibly removing several
+#   workers at once.
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  labels: { app: worker }
+spec:
+  clusterIP: None                    # headless: per-pod DNS records, no shared virtual IP
+  # The protocol, not Kubernetes readiness, decides which workers are used (a resyncing worker may
+  # still send repair copies; a STALE worker's copies still count), so a pod keeps its DNS record
+  # while it is not Ready. Readiness only paces rolling updates.
+  publishNotReadyAddresses: true
+  selector: { app: worker }
+  ports:
+    - name: http
+      port: 8001
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: worker
+  labels: { app: worker }
+spec:
+  serviceName: worker
+  # Start and remove pods without waiting for each other (scaling); updates still replace one pod at
+  # a time and wait for it to be Ready (updateStrategy below).
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: { app: worker }
+  updateStrategy:
+    type: RollingUpdate            # one pod at a time, the next only after this one is Ready
+  minReadySeconds: 5
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      # Above Spring's 6 s shutdown phase, itself above SHUTDOWN_DRAIN_TIMEOUT (3 s): mutations in
+      # progress finish before the pod stops (the worker checks this ordering at start-up).
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: worker
+          image: kunaljindal19/objectstore-worker:5.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8001
+          envFrom:
+            - configMapRef: { name: worker-config }
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: { fieldPath: metadata.name }
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            - name: WORKER_ID                     # worker-0, worker-1, ...
+              value: $(POD_NAME)
+            - name: ADVERTISE_URL                 # how the controller and the other workers reach this one
+              value: http://$(POD_NAME).worker.$(POD_NAMESPACE).svc.cluster.local:8001
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }  # the HPA's CPU target is a share of this request
+            limits: { cpu: "1", memory: 1Gi }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          # Ready = registered with the controller, first resync completed, not fail-stopped. A rolling
+          # update replaces the next worker only after this one has rejoined, so at most one worker is
+          # ever away and every chunk keeps a readable copy.
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 2
+          # Liveness never depends on the controller: a controller outage must not restart the workers.
+          # It fails (503 misconfigured) only if the volume belongs to another worker.
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  # One PVC per pod. StatefulSets keep these on scale-down, so a worker that is scaled away and back
+  # returns with its data (its resync re-adds the copies; surplus is trimmed after VERIFY).
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 11Gi }   # STORAGE_CAPACITY (10GB) is the limit, not the volume

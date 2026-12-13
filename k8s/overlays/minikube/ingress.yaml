@@ -1,0 +1,24 @@
+# The only way in from outside the cluster. It routes only the public paths to the controller; the
+# worker protocol (/internal/**, also served by the controller) is never reachable from outside.
+# Needs: minikube addons enable ingress. Host: objectstore.local (add "<minikube ip> objectstore.local"
+# to /etc/hosts on the machine running the browser).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: objectstore
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"            # objects of any size (MAX_UPLOAD_SIZE decides)
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"  # stream uploads to the controller
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"       # large uploads and downloads
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: objectstore.local
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: controller, port: { name: http } } } }
+          - { path: /app, pathType: Prefix, backend: { service: { name: controller, port: { name: http } } } }
+          - { path: /dashboard, pathType: Prefix, backend: { service: { name: controller, port: { name: http } } } }
+          - { path: /health, pathType: Exact, backend: { service: { name: controller, port: { name: http } } } }
+          - { path: /, pathType: Exact, backend: { service: { name: controller, port: { name: http } } } }

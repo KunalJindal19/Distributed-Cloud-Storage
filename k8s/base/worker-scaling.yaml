@@ -1,0 +1,49 @@
+# Scaling the workers. The controller is never scaled (one NameNode by design).
+#
+# Scale-up is safe and quick: a new worker registers, resyncs (empty listing) and takes new uploads
+# and repair copies. Scale-down is the dangerous direction: a removed worker goes DEAD after
+# DEAD_AFTER (12 s) and its chunks are re-copied from their other copy. With 2 copies per chunk, two
+# workers must never disappear before those repairs finish, so the HPA removes at most one worker per
+# 5 minutes, never goes below the 4 workers of the design, and a disruption budget stops voluntary
+# evictions (a node drain) from taking more than one worker at a time.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: worker
+  minReplicas: 4
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70   # of the 250m request: hashing chunks on uploads, reads and scans
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 4                 # also brings a fresh StatefulSet (no replicas field) up to 4 at once
+          periodSeconds: 15
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - type: Pods
+          value: 1                 # one worker at a time ...
+          periodSeconds: 300       # ... at most every 5 minutes, so its chunks are repaired first
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: worker }

@@ -1,0 +1,18 @@
+# minikube without the ingress addon: the controller on a NodePort (http://<minikube ip>:30900)
+#   kubectl apply -k k8s/overlays/minikube-nodeport
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: objectstore
+resources:
+  - ../../base
+  - controller-nodeport.yaml
+# The NodePort traffic does not come from this namespace or from the ingress controller, so the
+# controller's network policy must also admit it.
+patches:
+  - target: { kind: NetworkPolicy, name: controller-ingress }
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          ports:
+            - port: 8000

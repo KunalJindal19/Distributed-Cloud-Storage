@@ -1,0 +1,76 @@
+# The controller (the NameNode). Exactly ONE replica, never scaled: it holds the in-memory block map,
+# the single writer thread and the controller term; a second controller would issue conflicting
+# commands. A StatefulSet guarantees there is never a second pod with this identity, even during an
+# update (a Deployment may briefly run two). Its SQLite namespace lives on its own PVC.
+apiVersion: v1
+kind: Service
+metadata:
+  name: controller
+  labels: { app: controller }
+spec:
+  type: ClusterIP                 # inside the cluster only: workers register here (http://controller:8000);
+  selector: { app: controller }   # the outside world reaches the controller through the Ingress (or NodePort overlay)
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: controller
+  labels: { app: controller }
+spec:
+  serviceName: controller
+  replicas: 1
+  selector:
+    matchLabels: { app: controller }
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels: { app: controller }
+    spec:
+      # docker-compose's stop_grace_period for the controller.
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001              # the PVC becomes writable by the image's non-root user
+      containers:
+        - name: controller
+          image: kunaljindal19/objectstore-controller:5.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef: { name: controller-config }
+          env:
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: objectstore-secrets, key: ADMIN_PASSWORD }
+          resources:
+            requests: { cpu: 500m, memory: 768Mi }
+            limits: { cpu: "2", memory: 1536Mi }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60          # up to 2 minutes for the JVM and Flyway
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 2Gi }

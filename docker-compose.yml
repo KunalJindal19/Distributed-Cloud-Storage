@@ -28,7 +28,7 @@ x-common-environment: &common-environment
 
 # All four workers run the same image; they differ only in WORKER_ID, PORT and their volume.
 x-worker: &worker
-  image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-worker:${OBJECTSTORE_VERSION:-5.1.0}
+  image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-worker:${OBJECTSTORE_VERSION:-5.2.0}
   depends_on:
     controller:
       condition: service_healthy
@@ -71,7 +71,7 @@ x-worker-environment: &worker-environment
 
 services:
   controller:
-    image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-controller:${OBJECTSTORE_VERSION:-5.1.0}
+    image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-controller:${OBJECTSTORE_VERSION:-5.2.0}
     container_name: controller
     hostname: controller
     restart: unless-stopped
@@ -182,7 +182,7 @@ services:
   # A client inside the network. It only knows the controller's address.
   # The project directory is mounted at /work so files can be uploaded from / downloaded to it.
   client:
-    image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-client:${OBJECTSTORE_VERSION:-5.1.0}
+    image: ${OBJECTSTORE_REPO:-kunaljindal19}/objectstore-client:${OBJECTSTORE_VERSION:-5.2.0}
     container_name: client
     hostname: client
     init: true

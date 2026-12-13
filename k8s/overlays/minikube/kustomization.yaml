@@ -1,0 +1,9 @@
+# minikube, reached through the ingress addon at http://objectstore.local
+#   minikube addons enable ingress metrics-server
+#   kubectl apply -k k8s/overlays/minikube
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: objectstore
+resources:
+  - ../../base
+  - ingress.yaml

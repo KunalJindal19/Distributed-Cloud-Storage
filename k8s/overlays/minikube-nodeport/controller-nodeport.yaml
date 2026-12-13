@@ -1,0 +1,16 @@
+# The controller from outside the cluster on <minikube ip>:30900 (or: minikube service -n objectstore
+# controller-public --url). Simpler than the Ingress, but it exposes every path of the controller,
+# including the worker protocol's /internal/workers/** endpoints; prefer the minikube overlay.
+apiVersion: v1
+kind: Service
+metadata:
+  name: controller-public
+  labels: { app: controller }
+spec:
+  type: NodePort
+  selector: { app: controller }
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      nodePort: 30900
