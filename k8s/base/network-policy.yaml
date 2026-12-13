@@ -1,0 +1,33 @@
+# The worker protocol (/internal/**) trusts the network, so the workers accept traffic only from pods
+# of this namespace (the controller and the other workers). The controller also accepts the ingress
+# controller. Enforced only by a CNI that supports NetworkPolicy: on minikube start with
+# "minikube start --cni=calico"; with the default CNI these objects are accepted but not enforced.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-internal-only
+spec:
+  podSelector:
+    matchLabels: { app: worker }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}                 # any pod in the objectstore namespace
+      ports:
+        - port: 8001
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-ingress
+spec:
+  podSelector:
+    matchLabels: { app: controller }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}                 # workers (register, heartbeat) and the toolbox
+        - namespaceSelector:              # the ingress controller (minikube addon)
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - port: 8000

@@ -1,0 +1,39 @@
+# The client container of docker-compose: oscli, curl and jq, kept running so commands can be
+# executed in it:  kubectl -n objectstore exec deploy/toolbox -- oscli list
+# It signs in as the admin from the Secret (OSCLI_EMAIL / OSCLI_PASSWORD).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: toolbox
+  labels: { app: toolbox }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: toolbox }
+  template:
+    metadata:
+      labels: { app: toolbox }
+    spec:
+      terminationGracePeriodSeconds: 2
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: toolbox
+          image: kunaljindal19/objectstore-client:5.2.0
+          imagePullPolicy: IfNotPresent
+          workingDir: /tmp
+          env:
+            - name: BASE_URL
+              value: http://controller:8000
+            - name: OSCLI_EMAIL
+              valueFrom:
+                configMapKeyRef: { name: controller-config, key: ADMIN_EMAIL }
+            - name: OSCLI_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: objectstore-secrets, key: ADMIN_PASSWORD }
+            - name: OSCLI_SESSION_FILE
+              value: /tmp/.oscli-session
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }

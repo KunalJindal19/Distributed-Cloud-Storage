@@ -1,0 +1,36 @@
+# The object store on Kubernetes: kubectl apply -k k8s/overlays/minikube
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: objectstore
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: objectstore
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - config.yaml
+  - controller.yaml
+  - worker.yaml
+  - worker-scaling.yaml
+  - network-policy.yaml
+  - toolbox.yaml
+
+# The admin's password. Replace it for a real deployment (Vault, in a later stage):
+#   kubectl -n objectstore create secret generic objectstore-secrets --from-literal=ADMIN_PASSWORD=...
+secretGenerator:
+  - name: objectstore-secrets
+    literals:
+      - ADMIN_PASSWORD=admin123
+generatorOptions:
+  disableNameSuffixHash: true      # a stable name, so a secret created by hand (or Vault) can replace it
+
+# One place to change the image versions (Jenkins sets the commit's tag here: kustomize edit set image).
+images:
+  - name: kunaljindal19/objectstore-controller
+    newTag: 5.2.0
+  - name: kunaljindal19/objectstore-worker
+    newTag: 5.2.0
+  - name: kunaljindal19/objectstore-client
+    newTag: 5.2.0

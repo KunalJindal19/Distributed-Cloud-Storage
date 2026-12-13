@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /** Drives the worker's internal API over real HTTP, exactly as the controller does (v5 §4.3). */
 @SpringBootTest(
@@ -59,6 +60,9 @@ class WorkerApiTest {
 
     @Autowired
     ChunkStore store;
+
+    @Autowired
+    com.objectstore.worker.reporting.ControllerLink link;
 
     /** Operation versions of this test class: even, increasing, above the fence set below. */
     private static final AtomicLong VERSIONS = new AtomicLong(1000);
@@ -92,6 +96,33 @@ class WorkerApiTest {
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("\"status\":\"ok\"", "\"service\":\"worker\"", "\"worker_id\":\"worker1\"");
+    }
+
+    @Test
+    void readyOnlyOnceRegisteredAndResyncedOnce() throws Exception {
+        boolean wasRegistered = identity.isRegistered();
+        long wasCompleted = (Long) ReflectionTestUtils.getField(link, "reportsCompleted");
+        try {
+            identity.setRegistered(false);
+            HttpResponse<String> response = get("/ready");
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertThat(response.body()).contains("\"status\":\"not_registered\"");
+
+            identity.setRegistered(true);
+            ReflectionTestUtils.setField(link, "reportsCompleted", 0L);
+            assertThat(get("/ready").body()).contains("\"status\":\"resyncing\"");
+
+            ReflectionTestUtils.setField(link, "reportsCompleted", 1L);
+            response = get("/ready");
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).contains("\"status\":\"ok\"", "\"worker_id\":\"worker1\"");
+            // Liveness never depends on the controller.
+            identity.setRegistered(false);
+            assertThat(get("/health").statusCode()).isEqualTo(200);
+        } finally {
+            identity.setRegistered(wasRegistered);
+            ReflectionTestUtils.setField(link, "reportsCompleted", wasCompleted);
+        }
     }
 
     @Test

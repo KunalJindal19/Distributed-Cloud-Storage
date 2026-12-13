@@ -20,10 +20,11 @@ PLATFORMS ?= linux/amd64,linux/arm64
 COMPOSE_BUILD := docker compose -f docker-compose.yml -f docker-compose.build.yml
 
 .DEFAULT_GOAL := help
-.PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs
+.PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs \
+        k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs
 
 help:            ## show this help
-	@grep -E '^[a-z-]+: .*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+: .*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
 
 pull:            ## download the published images (what "docker compose up" does on any machine)
 	docker compose pull
@@ -53,6 +54,35 @@ down:            ## stop and remove the containers (volumes, i.e. all data, are 
 
 down-v:          ## stop and wipe everything, including all stored data
 	docker compose down -v
+
+# ---- Kubernetes (minikube) ---------------------------------------------------------------------
+K8S_OVERLAY ?= minikube
+K8S_NS      := objectstore
+KUBECTL     ?= kubectl
+
+k8s-up:          ## deploy to Kubernetes, wait until ready (K8S_OVERLAY=minikube or minikube-nodeport)
+	$(KUBECTL) apply -k k8s/overlays/$(K8S_OVERLAY)
+	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/controller --timeout=300s
+	@until [ "$$($(KUBECTL) -n $(K8S_NS) get statefulset worker -o jsonpath='{.status.readyReplicas}')" -ge 4 ] 2>/dev/null; do \
+		echo "waiting for 4 ready workers..."; sleep 5; done
+	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/worker --timeout=300s
+	@$(MAKE) --no-print-directory k8s-status
+
+k8s-status:      ## pods, volumes, autoscaler, services and ingress
+	$(KUBECTL) -n $(K8S_NS) get pods,pvc,hpa,svc,ingress -o wide
+
+k8s-down:        ## remove the deployment but keep every volume (the data survives the next k8s-up)
+	$(KUBECTL) -n $(K8S_NS) delete statefulset,deployment,service,ingress,hpa,pdb,networkpolicy,configmap,secret \
+		-l app.kubernetes.io/part-of=objectstore --ignore-not-found
+
+k8s-down-v:      ## remove everything, including all stored data (the whole namespace)
+	$(KUBECTL) delete namespace $(K8S_NS) --ignore-not-found
+
+k8s-oscli:       ## run the CLI inside the cluster as the admin: make k8s-oscli ARGS="list"
+	$(KUBECTL) -n $(K8S_NS) exec deploy/toolbox -- oscli $(ARGS)
+
+k8s-logs:        ## follow a pod's log: make k8s-logs P=worker-0 (default controller-0)
+	$(KUBECTL) -n $(K8S_NS) logs -f $(or $(P),controller-0)
 
 restart:         ## restart the controller only (workers keep running)
 	docker compose restart controller

@@ -1,0 +1,7 @@
+# Everything of the object store lives in one namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: objectstore
+  labels:
+    app.kubernetes.io/part-of: objectstore

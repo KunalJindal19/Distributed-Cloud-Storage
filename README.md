@@ -24,6 +24,7 @@ restore the replication factor, and survives its own crash at any instruction.
 
 **Contents:**
 [How to run](#how-to-run) ·
+[Kubernetes](#kubernetes-minikube) ·
 [Quick start](#quick-start) ·
 [Architecture](#architecture) ·
 [HDFS mapping](#what-is-re-created-from-hdfs) ·
@@ -79,6 +80,17 @@ curl -u admin@gmail.com:admin123 -F file=@samples/sample.jpg http://localhost:90
 
 To stop: `docker compose down` (stored data is kept; `docker compose down -v` deletes it). To use
 another admin password, start with `ADMIN_PASSWORD=<new password> docker compose up -d --wait`.
+
+## Kubernetes (minikube)
+
+The same images also run on Kubernetes: the controller as a one-replica StatefulSet, the workers as a
+StatefulSet with a volume per pod behind a headless Service, an autoscaler for the workers, and an
+Ingress that exposes only the controller's public paths. See [`k8s/README.md`](k8s/README.md).
+
+```bash
+minikube start --cpus 4 --memory 8g && minikube addons enable metrics-server ingress
+make k8s-up            # kubectl apply -k k8s/overlays/minikube, then waits until every pod is ready
+```
 
 ## Quick start
 
@@ -138,7 +150,7 @@ make fsck                                                # end-to-end consistenc
 | `make demo` | the seven demonstrations, self-checking (about 2 minutes) |
 | `make showcase` | a guided tour of the inner state: messages, chunk placement, `worker2` stopped and started ([below](#showcase-the-inner-state-on-the-console)) |
 | `make app` | open the web client, <http://localhost:9000/app> |
-| `make test` | 312 unit and in-process system tests (local Maven, or a Maven container) |
+| `make test` | 313 unit and in-process system tests (local Maven, or a Maven container) |
 | `make test-scale` | the scale test: 500,000 chunks, 8 workers, no HTTP (about a minute) |
 | `make scenarios` | the acceptance-criteria scripts against Docker (about 15 minutes; wipes data) |
 | `make chaos` | the chaos test: 5 minutes of load and disruption with network faults, then convergence checks |
@@ -1970,6 +1982,7 @@ millisecond timestamps (an update in the same second must show a later `updated_
 ├── docker-compose.chaos.yml    fault injection on (used by the chaos test)
 ├── docker-compose.showcase.yml every message traced, state printed every 10 s (used by showcase.sh)
 ├── Dockerfile                  multi-stage build: controller, worker, client
+├── k8s/                       Kubernetes manifests (kustomize): base + minikube overlays
 ├── Makefile                    up / down / status / fsck / stop / start / pause / corrupt / test / scenarios / chaos / demo / showcase
 ├── demo.sh                     the seven demonstrations, self-checking
 ├── showcase.sh                 guided tour of the inner state: placement, worker2 stopped and started
