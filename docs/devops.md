@@ -35,8 +35,8 @@ What the roles do:
 | Role | Does |
 |---|---|
 | `common` | installs JDK 21, Maven, make, curl, jq, git, acl; checks Docker, kubectl and minikube |
-| `minikube` | starts minikube if it is not running (4 CPUs, 6 GB), enables `metrics-server` and `ingress`, waits for the ingress controller, points `objectstore.local` at `minikube ip` in `/etc/hosts` |
-| `jenkins` | adds `jenkins` to the `docker` group, gives it a self-contained kubeconfig for minikube, registers QEMU (amd64 images on the arm64 VM), creates its multi-arch `buildx` builder, restarts Jenkins |
+| `minikube` | starts minikube if it is not running (4 CPUs, 6 GB), enables `metrics-server` and `ingress`, waits for the ingress controller, points `objectstore.local` at `minikube ip` in `/etc/hosts`, installs a **boot service** (`minikube.service`) so the cluster comes back after a reboot |
+| `jenkins` | adds `jenkins` to the `docker` group; creates a **service account** limited to the `objectstore` namespace (plus reading and cordoning nodes, and reading the ingress controller's pods) and gives Jenkins a kubeconfig for it, not cluster-admin; registers QEMU and creates a multi-arch `buildx` builder for the nightly run; restarts Jenkins |
 | `objectstore` | generates `k8s/overlays/ci` with the image tag, `kubectl apply -k`, waits for the controller, 4 ready workers and the worker rollout |
 
 Re-run `make ansible-setup` after a VM reboot or a `minikube delete` (QEMU registration, the minikube
@@ -76,36 +76,54 @@ Both scripts print `PASS`/`FAIL` per check and exit non-zero if anything failed.
 
 ## 3. Jenkins (once)
 
-1. **Plugins** (Manage Jenkins → Plugins): the suggested plugins, which include Pipeline, Git, GitHub,
-   Credentials Binding, JUnit and Timestamper.
-2. **Docker Hub credentials** (Manage Jenkins → Credentials → System → Global → Add):
-   kind *Username with password*, ID **`dockerhub`**, username `kunaljindal19`, password = a Docker Hub
-   **access token** (Account settings → Personal access tokens, read & write).
-3. **The job** (New Item → *Pipeline*, name `objectstore`):
-   - *Build Triggers*: tick **GitHub hook trigger for GITScm polling**;
-   - *Pipeline*: *Pipeline script from SCM* → Git → `https://github.com/KunalJindal19/Distributed-Cloud-Storage.git`,
-     branch `*/v6-devops`, script path `Jenkinsfile` (add GitHub credentials if the repository is private).
-4. **The webhook.** GitHub must reach Jenkins, and the VM is not on the internet, so expose port 8080
-   with a tunnel, e.g. `ngrok http 8080`, then on GitHub: repository → Settings → Webhooks → Add webhook:
-   payload URL `https://<the ngrok host>/github-webhook/` (with the trailing slash), content type
-   `application/json`, event *Just the push event*. GitHub shows a green tick once a delivery succeeds.
-5. Run the job once by hand (**Build with Parameters**): Jenkins learns the trigger from the first run.
+**On any machine** (your laptop or a VM, amd64 or arm64), the prerequisites are: Docker, minikube,
+kubectl, Jenkins, and `make ansible-setup` run once (it installs everything else and configures Jenkins).
+Nothing in the Jenkinsfile names a user, a machine or a Docker Hub account.
 
-From then on every `git push` to `v6-devops` runs the pipeline. Parameters: `RUN_RESILIENCE` (default
-on) and `PLATFORMS` (`linux/arm64` alone builds about twice as fast; the default publishes both
-architectures).
+1. **Plugins** (Manage Jenkins → Plugins): the suggested plugins (Pipeline, Git, GitHub, Credentials
+   Binding, JUnit, Timestamper).
+2. **Docker Hub credentials** (Manage Jenkins → Credentials → System → Global credentials → Add):
+   kind *Username with password*, scope Global, **ID `dockerhub`**, username = **your** Docker Hub user,
+   password = a Docker Hub **access token** (Read & Write). The images are published to that account.
+3. **The job** (New Item → *Pipeline*): tick **GitHub hook trigger for GITScm polling**; *Pipeline script
+   from SCM* → Git → the repository URL, branch `*/v6-devops`, script path `Jenkinsfile`.
+4. **The webhook**: expose Jenkins (`ngrok http 8080`), then on GitHub: Settings → Webhooks → payload URL
+   `https://<ngrok host>/github-webhook/`, content type `application/json`, push events.
+5. **Build Now** once: Jenkins reads the triggers and parameters from the Jenkinsfile on the first run.
 
-**Seeing a change live:** a deployment is a rolling update. Workers are replaced one at a time, each
-only after the previous one has re-registered and resynced, so downloads never fail. The controller (one
-replica by design) restarts in a few seconds plus safe mode (writes answer 503 with `Retry-After`;
-`oscli` and the web client retry). Refresh `http://objectstore.local/app` and the new version is there.
+### What runs when
+
+| Run | Images | Tests |
+|---|---|---|
+| every push (`MODE=auto`) | this machine's architecture only (fast) | 313 unit + system tests, deployment, smoke test |
+| nightly, ~02:00 (`MODE=auto`) | `linux/amd64` + `linux/arm64` | the above + the resilience test |
+| **Build with Parameters**, `MODE=quick` / `full` | as above | as above |
+
+Other parameters: `DOCKERHUB_CREDENTIALS` (another credential ID), `K8S_OVERLAY` (`minikube-nodeport`
+if the ingress addon is not used).
+
+### What Jenkins does and does not do
+
+- It **orchestrates**: every stage is a command that also runs by hand (`mvn verify`, `make publish`,
+  `ansible-playbook deploy.yml`, `tests/k8s/*.sh`).
+- **Preflight** checks the tools, Docker access and the cluster in seconds and says what is missing; it
+  never installs or starts anything (Ansible sets the machine up; minikube starts at boot).
+- **Build once, promote**: the images are tagged with the commit and that exact tag is deployed.
+- **Least privilege**: the Docker Hub token exists only inside the publish stage; Kubernetes access is a
+  namespace-scoped service account.
+- **Verify and roll back**: a failed deployment or smoke test rolls back to the previous images.
+
+**Seeing a change live:** workers are replaced one at a time, each only after the previous one has
+re-registered and resynced, so downloads never fail. The controller (one replica by design) restarts in a
+few seconds plus safe mode (writes answer 503 with `Retry-After`; clients retry). Refresh
+`http://objectstore.local/app` and the new version is there.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `permission denied … docker.sock` in Jenkins | the `jenkins` role adds jenkins to the `docker` group and restarts Jenkins: re-run `make ansible-setup` |
-| `kubectl`: `Unable to connect to the server` in Jenkins | minikube stopped or its IP changed: `minikube start`, then `make ansible-setup` |
+| *Preflight*: `cannot use Docker` / `permission denied … docker.sock` | the `jenkins` role adds jenkins to the `docker` group and restarts Jenkins: re-run `make ansible-setup` |
+| *Preflight*: `The Kubernetes cluster is not reachable` | start it (`minikube start`, or `sudo systemctl start minikube`); if its IP changed, re-run `make ansible-setup` (new kubeconfig for jenkins) |
 | `exec format error` while publishing | QEMU registration lost after a reboot: `make ansible-setup` |
 | Pods `ImagePullBackOff` | the tag is not on Docker Hub: check the *Publish images* stage |
 | `Internal error … validate.nginx.ingress` | the ingress controller was not ready; the playbook waits for it, re-run the build |

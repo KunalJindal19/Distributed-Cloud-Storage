@@ -20,8 +20,12 @@ step "Reachability"
 eq "GET /health" "$(status GET "$BASE_URL/health")" 200
 eq "GET /app (web client)" "$(status GET "$BASE_URL/app")" 200
 eq "GET /dashboard" "$(status GET "$BASE_URL/dashboard")" 200
-eq "the worker protocol is not exposed (/internal/workers/register)" \
-   "$(status POST "$BASE_URL/internal/workers/register" -H 'Content-Type: application/json' -d '{}')" 404
+# Behind the Ingress the worker protocol must be unreachable. A NodePort (CHECK_INTERNAL_HIDDEN=0)
+# exposes every path of the controller, so the check does not apply there.
+if [ "${CHECK_INTERNAL_HIDDEN:-1}" = 1 ]; then
+    eq "the worker protocol is not exposed (/internal/workers/register)" \
+       "$(status POST "$BASE_URL/internal/workers/register" -H 'Content-Type: application/json' -d '{}')" 404
+fi
 check "the cluster accepts writes (safe mode over, >= 2 workers ready)" wait_writable 180
 
 step "Upload: a 3.5 MB object becomes 4 chunks with 2 copies each"

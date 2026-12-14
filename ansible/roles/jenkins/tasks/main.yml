@@ -1,5 +1,5 @@
-# Lets the Jenkins service build images, push them and deploy to minikube. Jenkins itself is installed
-# from its apt repository (see docs/devops.md); this role only configures what the pipeline needs.
+# Lets the Jenkins service build, publish, deploy and test, with no more power than that. Jenkins itself
+# is installed from its apt repository (docs/devops.md); this role only prepares what the pipeline needs.
 - name: Check that the jenkins user exists
   ansible.builtin.getent:
     database: passwd
@@ -10,7 +10,7 @@
 - name: Configure Jenkins for the pipeline
   when: jenkins_account.ansible_facts.getent_passwd is defined
   block:
-    - name: Let jenkins use Docker
+    - name: Let jenkins use Docker (to build and push the images)
       become: true
       ansible.builtin.user:
         name: "{{ jenkins_user }}"
@@ -18,11 +18,29 @@
         append: true
       notify: Restart Jenkins
 
-    # minikube's kubeconfig points at certificate files in this user's home, which jenkins cannot read;
-    # a flattened copy embeds them. Re-run this role when minikube is recreated or its IP changes.
-    - name: Export a self-contained kubeconfig for the minikube cluster
-      ansible.builtin.command: kubectl config view --flatten --minify --context minikube
-      register: flat_kubeconfig
+    # Least privilege: a service account allowed to manage the objectstore namespace (and to read
+    # nodes, cordon them for the resilience test, and read the ingress controller's pods), instead of
+    # minikube's cluster-admin credentials.
+    - name: Create the pipeline's service account and its permissions
+      ansible.builtin.command: kubectl apply -f {{ role_path }}/files/ci-rbac.yaml
+      register: rbac
+      changed_when: "'created' in rbac.stdout or 'configured' in rbac.stdout"
+
+    - name: Wait for the service account's token
+      ansible.builtin.command: >
+        kubectl -n {{ k8s_namespace }} get secret jenkins-deployer-token -o jsonpath={.data.token}
+      register: sa_token
+      changed_when: false
+      until: sa_token.stdout | length > 0
+      retries: 30
+      delay: 2
+      no_log: true
+
+    - name: Read the cluster's address and certificate authority
+      ansible.builtin.command: >
+        kubectl config view --minify --flatten --context minikube -o jsonpath={{ '{' }}.clusters[0].cluster.{{ item }}{{ '}' }}
+      loop: [server, certificate-authority-data]
+      register: cluster_info
       changed_when: false
 
     - name: Create jenkins' .kube directory
@@ -34,17 +52,47 @@
         group: "{{ jenkins_user }}"
         mode: "0700"
 
-    - name: Give jenkins the kubeconfig
+    - name: Give jenkins a kubeconfig for the service account
       become: true
+      no_log: true
       ansible.builtin.copy:
-        content: "{{ flat_kubeconfig.stdout }}\n"
         dest: "{{ jenkins_home }}/.kube/config"
         owner: "{{ jenkins_user }}"
         group: "{{ jenkins_user }}"
         mode: "0600"
+        content: |
+          apiVersion: v1
+          kind: Config
+          clusters:
+            - name: minikube
+              cluster:
+                server: {{ cluster_info.results[0].stdout }}
+                certificate-authority-data: {{ cluster_info.results[1].stdout }}
+          users:
+            - name: jenkins-deployer
+              user:
+                token: {{ sa_token.stdout | b64decode }}
+          contexts:
+            - name: objectstore-ci
+              context:
+                cluster: minikube
+                user: jenkins-deployer
+                namespace: {{ k8s_namespace }}
+          current-context: objectstore-ci
 
-    # make publish builds linux/amd64 and linux/arm64. On an arm64 VM the amd64 images need QEMU
-    # (registered in the kernel: repeat after a reboot, which this role does when re-run).
+    # Jenkins no longer starts minikube itself (the minikube role installs a boot service instead), so the
+    # sudo rule of earlier versions of this role is removed.
+    - name: Remove the old sudo rule that let jenkins start minikube
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/sudoers.d/jenkins-minikube
+        - "{{ jenkins_home }}/minikube-user"
+
+    # The nightly run builds linux/amd64 and linux/arm64. A machine builds the other architecture through
+    # QEMU, registered in the kernel (lost at reboot: re-run this role).
     - name: Register QEMU so this machine can build images for the other architecture
       ansible.builtin.command: docker run --privileged --rm tonistiigi/binfmt --install amd64,arm64
       changed_when: false
@@ -56,5 +104,4 @@
         docker buildx inspect multi >/dev/null 2>&1 || docker buildx create --name multi --driver docker-container
         docker buildx use multi
         docker buildx inspect --bootstrap multi | grep -i platforms
-      register: builder
       changed_when: false

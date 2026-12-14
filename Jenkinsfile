@@ -1,22 +1,29 @@
-// CI/CD for the object store: every push builds, tests, publishes the images to Docker Hub, deploys
-// them to minikube with Ansible (a rolling update) and tests the running deployment.
+// CI/CD for the object store. Jenkins only orchestrates: every step is a command from this repository
+// that also runs by hand (make, ansible-playbook, tests/k8s/*.sh). Setup: docs/devops.md.
 //
-//   GitHub push ──webhook──▶ Jenkins: checkout ▶ build + 313 tests ▶ images (tag = commit) ▶ Docker Hub
-//                                     ▶ ansible deploy.yml (rolling update) ▶ smoke test ▶ resilience test
+//   push (webhook) ─▶ preflight ▶ build + 313 tests ▶ images tagged with the commit ▶ Docker Hub
+//                    ▶ Ansible deploy (rolling update) ▶ smoke test ─(fails)─▶ automatic rollback
+//   nightly        ─▶ the same, plus images for amd64 + arm64 and the resilience test (faults injected
+//                    into the live deployment)
 //
-// Jenkins setup (credentials, webhook, job): docs/devops.md.
+// Portable: no user name, image repository or architecture is written here. The images go to the
+// Docker Hub account of the credential, built for the architecture of the machine running the build.
 pipeline {
     agent any
 
     triggers {
-        githubPush()                      // "GitHub hook trigger for GITScm polling"
+        githubPush()                      // "GitHub hook trigger for GITScm polling": every push
+        cron('H 2 * * *')                 // nightly full run (multi-arch images, resilience test)
     }
 
     parameters {
-        booleanParam(name: 'RUN_RESILIENCE', defaultValue: true,
-                description: 'After the smoke test, restart, remove and corrupt workers in the live deployment')
-        string(name: 'PLATFORMS', defaultValue: 'linux/amd64,linux/arm64',
-                description: 'Image architectures (one platform builds faster)')
+        choice(name: 'MODE', choices: ['auto', 'quick', 'full'],
+                description: 'auto: quick for a push, full for the nightly run. quick: images for this machine\'s ' +
+                        'architecture + smoke test. full: amd64 + arm64 images + smoke + resilience test')
+        string(name: 'DOCKERHUB_CREDENTIALS', defaultValue: 'dockerhub',
+                description: 'ID of the Jenkins credential (Docker Hub username + access token); the images go to that account')
+        choice(name: 'K8S_OVERLAY', choices: ['minikube', 'minikube-nodeport'],
+                description: 'minikube: through the Ingress (objectstore.local). minikube-nodeport: without the ingress addon')
     }
 
     options {
@@ -27,9 +34,7 @@ pipeline {
     }
 
     environment {
-        IMAGE_REPO = 'kunaljindal19'
-        K8S_NS     = 'objectstore'
-        BASE_URL   = 'http://objectstore.local'
+        K8S_NS = 'objectstore'
     }
 
     stages {
@@ -37,26 +42,50 @@ pipeline {
             steps {
                 checkout scm
                 script {
-                    // Every build publishes and deploys its own immutable tag: the commit.
+                    // Built once, promoted as is: every build publishes and deploys an immutable tag, the commit.
                     env.IMAGE_TAG = sh(returnStdout: true, script: 'git rev-parse --short=12 HEAD').trim()
+                    boolean nightly = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
+                    env.FULL_RUN = (params.MODE == 'full' || (params.MODE == 'auto' && nightly)) ? 'true' : 'false'
                 }
-                echo "Building ${env.IMAGE_TAG} from ${env.GIT_BRANCH}"
+                echo "Commit ${env.IMAGE_TAG} on ${env.GIT_BRANCH}: ${env.FULL_RUN == 'true' ? 'full run' : 'quick run'}"
             }
         }
 
-        stage('Check the cluster') {
+        stage('Preflight') {
+            // Seconds, before the long build: every tool and the cluster must be there. Jenkins does not
+            // install or start anything; it says what is missing (Ansible sets the machine up).
             steps {
-                // Fail in seconds, not after the build, if minikube is not running (start it as your own
-                // user with "minikube start", then re-run "make ansible-setup" if its IP changed).
-                sh 'kubectl get nodes'
+                sh '''
+                    missing=""
+                    for tool in git docker kubectl ansible-playbook mvn make curl jq; do
+                        command -v "$tool" > /dev/null 2>&1 || missing="$missing $tool"
+                    done
+                    if [ -n "$missing" ]; then
+                        echo "Missing on this Jenkins machine:$missing   (run: make ansible-setup)"; exit 1
+                    fi
+                    docker info > /dev/null 2>&1 || { echo "The jenkins user cannot use Docker (run: make ansible-setup, which adds it to the docker group)"; exit 1; }
+                    if ! kubectl get nodes; then
+                        echo "The Kubernetes cluster is not reachable. Start it as its owner: minikube start"
+                        echo "(make ansible-setup installs a service that starts it at boot and gives jenkins its credentials)"
+                        exit 1
+                    fi
+                '''
+                script {
+                    // Where the deployment is reached: the Ingress host, or the node's address for the NodePort.
+                    env.CHECK_INTERNAL_HIDDEN = params.K8S_OVERLAY == 'minikube' ? '1' : '0'
+                    env.BASE_URL = params.K8S_OVERLAY == 'minikube' ? 'http://objectstore.local'
+                            : 'http://' + sh(returnStdout: true, script:
+                                "kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}'").trim() + ':30900'
+                }
+                echo "The deployment will be tested at ${env.BASE_URL}"
             }
         }
 
         stage('Build and test') {
             steps {
                 // Unit tests and the in-process system tests (a real controller and 4 workers over HTTP).
-                // The agent shares the VM with minikube, so the wall-clock bounds of the lock-hold test get
-                // more slack here (the bound is still checked; 5 ms on an idle machine).
+                // A CI machine that also runs the cluster is busy: the wall-clock bound of the lock-hold test
+                // gets more slack (it is still checked; 5 ms on an idle machine).
                 sh 'mvn -B -ntp verify -Dobjectstore.test.timingSlackMs=50'
             }
             post {
@@ -68,14 +97,21 @@ pipeline {
 
         stage('Publish images') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dockerhub',
+                // The token only exists inside this block, masked in the log.
+                withCredentials([usernamePassword(credentialsId: params.DOCKERHUB_CREDENTIALS,
                         usernameVariable: 'DOCKERHUB_USER', passwordVariable: 'DOCKERHUB_TOKEN')]) {
-                    sh 'echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin'
+                    script { env.IMAGE_REPO = env.DOCKERHUB_USER }
                     sh '''
-                        if docker manifest inspect "$IMAGE_REPO/objectstore-worker:$IMAGE_TAG" > /dev/null 2>&1; then
-                            echo "images $IMAGE_TAG already published (a rebuild of the same commit)"
+                        echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+                        if [ "$FULL_RUN" = true ]; then
+                            PLATFORMS=linux/amd64,linux/arm64
                         else
-                            make publish REPO="$IMAGE_REPO" VERSION="$IMAGE_TAG" PLATFORMS="$PLATFORMS"
+                            PLATFORMS=linux/$(docker version --format '{{.Server.Arch}}')
+                        fi
+                        if docker manifest inspect "$DOCKERHUB_USER/objectstore-worker:$IMAGE_TAG" > /dev/null 2>&1; then
+                            echo "images $IMAGE_TAG are already published (a rebuild of the same commit)"
+                        else
+                            make publish REPO="$DOCKERHUB_USER" VERSION="$IMAGE_TAG" PLATFORMS="$PLATFORMS"
                         fi
                     '''
                 }
@@ -85,9 +121,12 @@ pipeline {
         stage('Deploy to Kubernetes') {
             steps {
                 script { env.DEPLOY_STARTED = 'true' }
-                // Ansible role "objectstore": the manifests with this tag, then waits for the rolling update
-                // (workers one at a time, each only after the previous one has re-registered and resynced).
-                sh 'ansible-playbook -i ansible/inventory.ini ansible/deploy.yml -e image_tag="$IMAGE_TAG"'
+                // Ansible role "objectstore": the manifests with these images, then it waits for the rolling
+                // update (workers one at a time, each only after the previous one re-registered and resynced).
+                sh '''
+                    ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+                        -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" -e k8s_overlay="$K8S_OVERLAY"
+                '''
             }
         }
 
@@ -99,7 +138,7 @@ pipeline {
         }
 
         stage('Resilience test') {
-            when { expression { return params.RUN_RESILIENCE } }
+            when { environment name: 'FULL_RUN', value: 'true' }
             steps {
                 sh 'tests/k8s/resilience.sh'
             }
@@ -109,8 +148,8 @@ pipeline {
     post {
         failure {
             script {
-                // A failed deployment or smoke test means the new images are bad: go back to the previous
-                // ones (itself a rolling update). A failed resilience test is reported, not rolled back.
+                // A failed deployment or smoke test means the new images are bad: back to the previous ones
+                // (itself a rolling update). A failed resilience test is reported, not rolled back.
                 if (env.DEPLOY_STARTED == 'true' && env.SMOKE_PASSED != 'true') {
                     sh '''
                         kubectl -n "$K8S_NS" rollout undo statefulset/controller || true

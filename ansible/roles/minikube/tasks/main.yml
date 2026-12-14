@@ -35,3 +35,47 @@
     path: /etc/hosts
     regexp: '\s{{ ingress_host | regex_escape }}$'
     line: "{{ minikube_ip.stdout }} {{ ingress_host }}"
+
+# minikube does not come back by itself after a reboot. A boot service starts it as its owner, so the
+# cluster is up before anyone (or Jenkins) needs it. Jenkins never starts or stops it.
+- name: Find minikube
+  ansible.builtin.command: sh -c 'command -v minikube'
+  register: minikube_path
+  changed_when: false
+
+- name: Read the home directory of {{ minikube_user }}
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ minikube_user }}"
+
+- name: Install the minikube boot service
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/minikube.service
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/minikube): start the object store's cluster at boot.
+      [Unit]
+      Description=minikube cluster of {{ minikube_user }}
+      Requires=docker.service
+      After=docker.service network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      User={{ minikube_user }}
+      Environment=HOME={{ ansible_facts.getent_passwd[minikube_user][4] }}
+      ExecStart={{ minikube_path.stdout }} start --cpus {{ minikube_cpus }} --memory {{ minikube_memory }}
+      ExecStop={{ minikube_path.stdout }} stop
+      TimeoutStartSec=600
+
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Enable the minikube boot service
+  become: true
+  ansible.builtin.systemd:
+    name: minikube
+    enabled: true
+    daemon_reload: true
