@@ -64,7 +64,8 @@ What the roles do:
 | `elk` | `kubectl apply -k k8s/logging`, waits for Elasticsearch, Logstash, Kibana and Filebeat, then for the setup Job that loads the index template, the retention policy and the Kibana dashboard |
 
 Re-run `make ansible-setup` after a VM reboot or a `minikube delete` (QEMU registration, the minikube
-IP and jenkins' kubeconfig can change). Deploy a given tag by hand: `make ansible-deploy TAG=5.2.0`.
+IP and jenkins' kubeconfig can change). It keeps the version that is running (it never undoes what Jenkins
+deployed). Deploy a given tag by hand: `make ansible-deploy TAG=<commit>`.
 
 ## 2. Test the deployment by hand
 

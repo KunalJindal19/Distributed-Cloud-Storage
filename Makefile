@@ -147,8 +147,8 @@ VAULT_ARGS = $(if $(wildcard ansible/.vault-pass),--vault-password-file .vault-p
 ansible-setup:   ## prepare the VM (packages, minikube, Jenkins) and deploy; asks for your sudo password
 	cd ansible && ansible-playbook site.yml -K $(VAULT_ARGS)
 
-ansible-deploy:  ## deploy a given image tag: make ansible-deploy TAG=5.2.0
-	cd ansible && ansible-playbook deploy.yml $(VAULT_ARGS) -e image_tag=$(or $(TAG),$(VERSION))
+ansible-deploy:  ## deploy an image tag: make ansible-deploy TAG=<commit>  (no TAG: the running version again)
+	cd ansible && ansible-playbook deploy.yml $(VAULT_ARGS) $(if $(TAG),-e image_tag=$(TAG))
 
 vault-init:      ## create the encrypted secrets (Ansible Vault): asks for a vault password and the admin's
 	ansible/vault-init.sh

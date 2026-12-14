@@ -1,6 +1,23 @@
 # Deploys the object store with image tag {{ image_tag }} and waits until it is ready. Runs without
 # sudo (Jenkins uses it). A new tag is a rolling update: workers are replaced one at a time, each
 # only after the previous one has re-registered and resynced (its readiness probe).
+- name: Read the version that is running (no image tag given)
+  when: image_tag | length == 0
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} get statefulset controller
+    -o jsonpath={.spec.template.spec.containers[0].image}
+  register: running_image
+  changed_when: false
+  failed_when: false
+
+- name: Keep the running version, or image_tag_default on a first deployment
+  when: image_tag | length == 0
+  vars:
+    running: "{{ running_image.stdout | default('') }}"
+  ansible.builtin.set_fact:
+    image_repo: "{{ running.split('/objectstore-controller:')[0] if '/objectstore-controller:' in running else image_repo }}"
+    image_tag: "{{ running.split(':')[-1] if '/objectstore-controller:' in running else image_tag_default }}"
+
 - name: Check the inputs
   ansible.builtin.assert:
     that:

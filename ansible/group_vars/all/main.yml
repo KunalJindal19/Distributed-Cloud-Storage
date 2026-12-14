@@ -5,9 +5,12 @@
 # The repository checkout the playbooks deploy from (the Jenkins workspace, or your clone).
 repo_dir: "{{ playbook_dir | dirname }}"
 
-# Docker Hub repository and the image tag to deploy (Jenkins passes the commit's tag).
+# Docker Hub repository and the image tag to deploy. Jenkins passes the commit's tag (-e image_tag=...).
+# Without one, the version already running stays, so re-running site.yml never downgrades what Jenkins
+# deployed; image_tag_default is used only when nothing runs yet.
 image_repo: kunaljindal19
-image_tag: "5.2.0"
+image_tag: ""
+image_tag_default: "5.2.0"
 
 # Kubernetes
 k8s_namespace: objectstore
