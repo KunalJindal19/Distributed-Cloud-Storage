@@ -217,6 +217,8 @@ public final class InProcessCluster implements AutoCloseable {
     public void close() {
         new ArrayList<>(workers.keySet()).forEach(this::stopWorker);
         stopController();
+        // The volumes and database of this test's cluster: without this every build leaves tens of MB in /tmp.
+        org.springframework.util.FileSystemUtils.deleteRecursively(root.toFile());
     }
 
     private static ConfigurableApplicationContext start(Class<?> application, String configName, Map<String, String> settings) {
