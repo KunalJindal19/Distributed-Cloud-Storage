@@ -55,7 +55,9 @@ public final class InProcessCluster implements AutoCloseable {
             Map.entry("worker.read-timeout-seconds", "3"));
 
     private final Path root;
-    private final int controllerPort;
+    private int controllerPort;
+    private boolean controllerStarted;
+    private final java.util.Set<String> workersStarted = new java.util.HashSet<>();
     private final Map<String, Integer> workerPorts = new LinkedHashMap<>();
     private final Map<String, ConfigurableApplicationContext> workers = new LinkedHashMap<>();
     private final Map<String, String> controllerOverrides = new LinkedHashMap<>();
@@ -111,7 +113,19 @@ public final class InProcessCluster implements AutoCloseable {
         settings.put("objectstore.db-path", dbFile.toString());
         settings.put("objectstore.auth.admin-password", Api.ADMIN_PASSWORD);
         settings.putAll(controllerOverrides);
-        controller = start(ControllerApplication.class, ControllerApplication.CONFIG_NAME, settings);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                controller = start(ControllerApplication.class, ControllerApplication.CONFIG_NAME, settings);
+                controllerStarted = true;
+                return;
+            } catch (RuntimeException e) {
+                if (controllerStarted || attempt == BIND_ATTEMPTS || !portTaken(e)) {
+                    throw e;
+                }
+                controllerPort = freePort();
+                settings.put("server.port", String.valueOf(controllerPort));
+            }
+        }
     }
 
     public void stopController() {
@@ -127,16 +141,29 @@ public final class InProcessCluster implements AutoCloseable {
     }
 
     public void startWorker(String workerId) {
-        int port = workerPorts.get(workerId);
-        Map<String, String> settings = new LinkedHashMap<>(WORKER_TIMERS);
-        settings.put("server.port", String.valueOf(port));
-        settings.put("server.shutdown", "immediate");
-        settings.put("worker.id", workerId);
-        settings.put("worker.data-dir", dataDir(workerId).toString());
-        settings.put("worker.controller-url", controllerUrl());
-        settings.put("worker.advertise-url", "http://127.0.0.1:" + port);
-        settings.putAll(workerOverrides);
-        workers.put(workerId, start(WorkerApplication.class, WorkerApplication.CONFIG_NAME, settings));
+        for (int attempt = 1; ; attempt++) {
+            int port = workerPorts.get(workerId);
+            Map<String, String> settings = new LinkedHashMap<>(WORKER_TIMERS);
+            settings.put("server.port", String.valueOf(port));
+            settings.put("server.shutdown", "immediate");
+            settings.put("worker.id", workerId);
+            settings.put("worker.data-dir", dataDir(workerId).toString());
+            settings.put("worker.controller-url", controllerUrl());
+            settings.put("worker.advertise-url", "http://127.0.0.1:" + port);
+            settings.putAll(workerOverrides);
+            try {
+                workers.put(workerId, start(WorkerApplication.class, WorkerApplication.CONFIG_NAME, settings));
+                workersStarted.add(workerId);
+                return;
+            } catch (RuntimeException e) {
+                // A restart keeps its port (tests restart a worker "at the same address"), so only a
+                // first start may move to another one.
+                if (workersStarted.contains(workerId) || attempt == BIND_ATTEMPTS || !portTaken(e)) {
+                    throw e;
+                }
+                workerPorts.put(workerId, freePort());
+            }
+        }
     }
 
     public void stopWorker(String workerId) {
@@ -197,6 +224,23 @@ public final class InProcessCluster implements AutoCloseable {
         args.add("--spring.config.name=" + configName);
         settings.forEach((key, value) -> args.add("--" + key + "=" + value));
         return new SpringApplicationBuilder(application).run(args.toArray(String[]::new));
+    }
+
+    /**
+     * A port picked by {@link #freePort()} is only free at that moment: before the server binds it,
+     * another process, or an outgoing connection given it as its local port, can take it. That
+     * happens now and then on a busy machine (a CI server), so a first start retries on a new port.
+     */
+    private static final int BIND_ATTEMPTS = 5;
+
+    private static boolean portTaken(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.net.BindException
+                    || t.getClass().getSimpleName().equals("PortInUseException")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int freePort() {
