@@ -14,6 +14,16 @@ echo "retention policy:";  curl -fsS -X PUT "$ES/_ilm/policy/objectstore-logs" \
 echo "index template:";    curl -fsS -X PUT "$ES/_index_template/objectstore-logs" \
     -H 'Content-Type: application/json' --data-binary @"$D/index-template.json"; echo
 
+# An index created before the template existed has guessed field types (text instead of keyword):
+# searches and charts on its fields find nothing. Only its own logs can be in it, so it is removed
+# and recreated, with the right types, by the next line Logstash writes.
+for index in $(curl -fsS "$ES/_cat/indices/objectstore-logs-*?h=index"); do
+    if curl -fsS "$ES/$index/_mapping/field/level" | grep -q '"type":"text"'; then
+        echo "removing $index: created before the index template, its fields have the wrong types"
+        curl -fsS -X DELETE "$ES/$index" > /dev/null
+    fi
+done
+
 # Kibana answers /api/status with 503 until it is available.
 until curl -fs "$KB/api/status" > /dev/null; do
     echo "waiting for Kibana..."; sleep 10

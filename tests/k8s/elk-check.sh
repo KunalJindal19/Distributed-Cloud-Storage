@@ -25,6 +25,11 @@ all_of() { local IFS=,; printf '{"bool": {"filter": [%s]}}' "$*"; }
 
 say "ELK check: object store at $BASE_URL, Kibana at $KIBANA_URL"
 
+if ! kubectl get namespace "$ELK_NS" >/dev/null 2>&1; then
+    echo "The ELK stack is not deployed (no namespace '$ELK_NS'). Deploy it first: make elk-up" >&2
+    exit 1
+fi
+
 step "The stack is running"
 check "Elasticsearch is healthy" bash -c \
     "kubectl -n $ELK_NS exec elasticsearch-0 -- curl -sf 'localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"
@@ -34,6 +39,10 @@ FB=$(kubectl -n "$ELK_NS" get ds filebeat -o jsonpath='{.status.numberReady}/{.s
 check "Filebeat runs on every node ($FB)" test "${FB%/*}" = "${FB#*/}" -a "${FB%/*}" -gt 0
 check "the setup Job finished (template, retention, dashboard)" \
     kubectl -n "$ELK_NS" wait --for=condition=complete job/elk-setup --timeout=10s
+# Fields typed as text (an index made before the template) would make every search below miss;
+# "make elk-up" runs the setup Job again, which removes such an index.
+right_types() { es "localhost:9200/objectstore-logs-*/_mapping/field/object_id,level" | grep -qv '"type":"text"'; }
+check "the log indices use the template's field types (keyword, not text)" right_types
 
 step "The object store's actions reach Elasticsearch"
 check "the cluster accepts writes" wait_writable 120

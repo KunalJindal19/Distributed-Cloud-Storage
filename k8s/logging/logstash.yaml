@@ -21,6 +21,22 @@ spec:
     metadata:
       labels: { app: logstash }
     spec:
+      # Logstash writes only once the setup Job has loaded the index template. Otherwise its first
+      # document creates the day's index with guessed field types (object_id, http.method ... as
+      # analysed text), and the searches and the dashboard's charts on those fields find nothing for
+      # the rest of the day. Meanwhile Filebeat keeps its place in the log files: nothing is lost.
+      initContainers:
+        - name: wait-for-index-template
+          image: curlimages/curl:8.11.1
+          command: ["sh", "-c"]
+          args:
+            - |
+              until curl -fs -o /dev/null http://elasticsearch:9200/_index_template/objectstore-logs; do
+                echo "waiting for the index template (elk-setup Job)..."; sleep 5
+              done
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 32Mi }
       containers:
         - name: logstash
           image: docker.elastic.co/logstash/logstash
