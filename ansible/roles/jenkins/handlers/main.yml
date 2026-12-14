@@ -1,0 +1,5 @@
+- name: Restart Jenkins
+  become: true
+  ansible.builtin.systemd:
+    name: jenkins
+    state: restarted

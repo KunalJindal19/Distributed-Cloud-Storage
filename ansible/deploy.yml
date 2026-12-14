@@ -1,0 +1,6 @@
+# Deploy (or update) the object store with a given image tag. Needs no sudo, so Jenkins runs it:
+#   ansible-playbook -i ansible/inventory.ini ansible/deploy.yml -e image_tag=<tag>
+- name: Deploy the object store to Kubernetes
+  hosts: deploy_hosts
+  roles:
+    - role: objectstore

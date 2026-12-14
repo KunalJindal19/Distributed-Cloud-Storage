@@ -88,9 +88,15 @@ StatefulSet with a volume per pod behind a headless Service, an autoscaler for t
 Ingress that exposes only the controller's public paths. See [`k8s/README.md`](k8s/README.md).
 
 ```bash
-minikube start --cpus 4 --memory 8g && minikube addons enable metrics-server ingress
+minikube start --cpus 4 --memory 6g
+minikube addons enable metrics-server && minikube addons enable ingress
 make k8s-up            # kubectl apply -k k8s/overlays/minikube, then waits until every pod is ready
 ```
+
+**CI/CD.** Every push is built, tested, published to Docker Hub and deployed to minikube by Jenkins
+([`Jenkinsfile`](Jenkinsfile)); the VM is configured and the deployment done by Ansible roles
+([`ansible/`](ansible)); the running deployment is tested by [`tests/k8s/smoke.sh`](tests/k8s/smoke.sh) and
+[`tests/k8s/resilience.sh`](tests/k8s/resilience.sh). Setup and usage: [`docs/devops.md`](docs/devops.md).
 
 ## Quick start
 
@@ -1983,6 +1989,9 @@ millisecond timestamps (an update in the same second must show a later `updated_
 ├── docker-compose.showcase.yml every message traced, state printed every 10 s (used by showcase.sh)
 ├── Dockerfile                  multi-stage build: controller, worker, client
 ├── k8s/                       Kubernetes manifests (kustomize): base + minikube overlays
+├── ansible/                   Ansible: site.yml (VM setup), deploy.yml, roles common/minikube/jenkins/objectstore
+├── Jenkinsfile                CI/CD: build, test, publish, deploy, test the deployment
+├── docs/devops.md             how to set up and run Ansible, Jenkins and the deployment tests
 ├── Makefile                    up / down / status / fsck / stop / start / pause / corrupt / test / scenarios / chaos / demo / showcase
 ├── demo.sh                     the seven demonstrations, self-checking
 ├── showcase.sh                 guided tour of the inner state: placement, worker2 stopped and started

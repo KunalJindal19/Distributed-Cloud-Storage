@@ -21,7 +21,8 @@ COMPOSE_BUILD := docker compose -f docker-compose.yml -f docker-compose.build.ym
 
 .DEFAULT_GOAL := help
 .PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs \
-        k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs
+        k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs k8s-smoke k8s-resilience \
+        ansible-setup ansible-deploy
 
 help:            ## show this help
 	@grep -E '^[a-z0-9-]+: .*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -61,6 +62,11 @@ K8S_NS      := objectstore
 KUBECTL     ?= kubectl
 
 k8s-up:          ## deploy to Kubernetes, wait until ready (K8S_OVERLAY=minikube or minikube-nodeport)
+	@# A just-enabled ingress addon rejects Ingress objects until its admission webhook is up.
+	@if [ "$(K8S_OVERLAY)" = minikube ]; then \
+		echo "waiting for the ingress controller..."; \
+		$(KUBECTL) -n ingress-nginx wait --for=condition=ready pod \
+			-l app.kubernetes.io/component=controller --timeout=180s || exit 1; fi
 	$(KUBECTL) apply -k k8s/overlays/$(K8S_OVERLAY)
 	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/controller --timeout=300s
 	@until [ "$$($(KUBECTL) -n $(K8S_NS) get statefulset worker -o jsonpath='{.status.readyReplicas}')" -ge 4 ] 2>/dev/null; do \
@@ -83,6 +89,19 @@ k8s-oscli:       ## run the CLI inside the cluster as the admin: make k8s-oscli 
 
 k8s-logs:        ## follow a pod's log: make k8s-logs P=worker-0 (default controller-0)
 	$(KUBECTL) -n $(K8S_NS) logs -f $(or $(P),controller-0)
+
+k8s-smoke:       ## test the deployment through the Ingress: every endpoint, accounts, errors
+	tests/k8s/smoke.sh
+
+k8s-resilience:  ## restart, remove ("hardware down") and corrupt workers in the live deployment
+	tests/k8s/resilience.sh
+
+# ---- Ansible ---------------------------------------------------------------------------------------
+ansible-setup:   ## prepare the VM (packages, minikube, Jenkins) and deploy; asks for your sudo password
+	cd ansible && ansible-playbook site.yml -K
+
+ansible-deploy:  ## deploy a given image tag: make ansible-deploy TAG=5.2.0
+	cd ansible && ansible-playbook deploy.yml -e image_tag=$(or $(TAG),$(VERSION))
 
 restart:         ## restart the controller only (workers keep running)
 	docker compose restart controller

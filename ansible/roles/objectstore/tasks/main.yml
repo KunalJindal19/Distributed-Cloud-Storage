@@ -1,0 +1,56 @@
+# Deploys the object store with image tag {{ image_tag }} and waits until it is ready. Runs without
+# sudo (Jenkins uses it). A new tag is a rolling update: workers are replaced one at a time, each
+# only after the previous one has re-registered and resynced (its readiness probe).
+- name: Create the deployment overlay's directory
+  ansible.builtin.file:
+    path: "{{ k8s_overlay_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Generate the deployment overlay for this image tag
+  ansible.builtin.template:
+    src: kustomization.yaml.j2
+    dest: "{{ k8s_overlay_dir }}/kustomization.yaml"
+    mode: "0644"
+
+- name: Wait for the ingress controller
+  when: k8s_overlay == 'minikube'
+  ansible.builtin.command: >
+    kubectl -n ingress-nginx wait --for=condition=ready pod
+    -l app.kubernetes.io/component=controller --timeout=300s
+  changed_when: false
+
+- name: Apply the manifests
+  ansible.builtin.command: kubectl apply -k {{ k8s_overlay_dir }}
+  register: applied
+  changed_when: "'configured' in applied.stdout or 'created' in applied.stdout"
+
+- name: Wait for the controller rollout
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} rollout status statefulset/controller --timeout={{ rollout_timeout }}
+  changed_when: false
+
+- name: Wait until at least {{ k8s_min_workers }} workers are ready
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} get statefulset worker -o jsonpath={.status.readyReplicas}
+  register: ready_workers
+  changed_when: false
+  until: (ready_workers.stdout | default('0', true) | int) >= (k8s_min_workers | int)
+  retries: 60
+  delay: 5
+
+- name: Wait for the worker rollout (one worker at a time)
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} rollout status statefulset/worker --timeout={{ rollout_timeout }}
+  changed_when: false
+
+- name: Read the deployed images
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} get pods
+    -o custom-columns=POD:.metadata.name,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready
+  register: pods
+  changed_when: false
+
+- name: Show the deployment
+  ansible.builtin.debug:
+    msg: "{{ pods.stdout_lines }}"

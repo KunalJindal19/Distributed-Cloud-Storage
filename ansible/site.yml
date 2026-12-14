@@ -1,0 +1,14 @@
+# One-time (and repeatable) setup of the deployment VM, then a first deployment:
+#   cd ansible && ansible-playbook site.yml -K          (-K: your sudo password)
+#
+#   common       packages the build and the tests need (JDK 21, Maven, make, jq, curl, Ansible's deps)
+#   minikube     the cluster running, its addons, objectstore.local in /etc/hosts
+#   jenkins      the jenkins user can use Docker, kubectl and a multi-arch image builder
+#   objectstore  deploy the object store and wait until it is ready
+- name: Prepare the deployment VM
+  hosts: deploy_hosts
+  roles:
+    - role: common
+    - role: minikube
+    - role: jenkins
+    - role: objectstore
