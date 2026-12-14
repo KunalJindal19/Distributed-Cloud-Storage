@@ -46,8 +46,8 @@
 - name: Create the namespace
   ansible.builtin.shell: >
     kubectl create namespace {{ k8s_namespace }} --dry-run=client -o yaml | kubectl apply -f -
-  register: namespace
-  changed_when: "'created' in namespace.stdout"
+  register: namespace_created
+  changed_when: "'created' in namespace_created.stdout"
 
 - name: Store the admin password in the Secret objectstore-secrets
   ansible.builtin.shell: >
@@ -113,7 +113,7 @@
 - name: Restart the controller and the toolbox for the new admin password
   when:
     - admin_secret is changed
-    - namespace is not changed
+    - namespace_created is not changed
     - "'statefulset.apps/controller configured' not in applied.stdout"
   ansible.builtin.shell: |
     kubectl -n {{ k8s_namespace }} rollout restart statefulset/controller deployment/toolbox
