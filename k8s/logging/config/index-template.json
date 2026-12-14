@@ -1,0 +1,45 @@
+{
+  "index_patterns": ["objectstore-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.lifecycle.name": "objectstore-logs"
+    },
+    "mappings": {
+      "dynamic_templates": [
+        { "strings_as_keywords": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 1024 } } }
+      ],
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "message": { "type": "text" },
+        "text": { "type": "text" },
+        "service": { "type": "keyword" },
+        "pod": { "type": "keyword" },
+        "level": { "type": "keyword" },
+        "category": { "type": "keyword" },
+        "event": { "type": "keyword" },
+        "http": {
+          "properties": {
+            "method": { "type": "keyword" },
+            "path": { "type": "keyword" },
+            "route": { "type": "keyword" },
+            "status": { "type": "integer" }
+          }
+        },
+        "duration_ms": { "type": "long" },
+        "object_id": { "type": "keyword" },
+        "object_name": { "type": "keyword" },
+        "size_bytes": { "type": "long" },
+        "chunks": { "type": "integer" },
+        "chunk_id": { "type": "keyword" },
+        "worker_id": { "type": "keyword" },
+        "worker_state": { "type": "keyword" },
+        "copies": { "type": "integer" },
+        "reason": { "type": "keyword" },
+        "request_id": { "type": "keyword" }
+      }
+    }
+  }
+}

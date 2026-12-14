@@ -1,0 +1,73 @@
+# Filebeat on every node: tails the container log files of the object store's pods and sends each
+# line, with its pod's name and labels, to Logstash. The applications are unchanged: they log to
+# stdout as before; Kubernetes writes that to /var/log/containers on the node.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: filebeat
+---
+# Read-only: to attach each log line's pod name, labels and node.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filebeat
+rules:
+  - apiGroups: [""]
+    resources: [pods, namespaces, nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: filebeat
+subjects:
+  - { kind: ServiceAccount, name: filebeat, namespace: logging }
+roleRef:
+  { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: filebeat }
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: filebeat
+spec:
+  selector:
+    matchLabels: { app: filebeat }
+  template:
+    metadata:
+      labels: { app: filebeat }
+    spec:
+      serviceAccountName: filebeat
+      terminationGracePeriodSeconds: 30
+      tolerations:
+        - operator: Exists                  # every node, including tainted ones
+      containers:
+        - name: filebeat
+          image: docker.elastic.co/beats/filebeat
+          args: ["-c", "/etc/filebeat.yml", "-e", "--strict.perms=false"]
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+          securityContext:
+            runAsUser: 0                    # the node's log files belong to root
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 200Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/filebeat.yml, subPath: filebeat.yml, readOnly: true }
+            - { name: registry, mountPath: /usr/share/filebeat/data }
+            - { name: varlog, mountPath: /var/log, readOnly: true }
+            - { name: dockercontainers, mountPath: /var/lib/docker/containers, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: filebeat-config }
+        # Where Filebeat remembers how far it read each file, so a restart neither loses nor repeats lines.
+        - name: registry
+          hostPath: { path: /var/lib/filebeat-data, type: DirectoryOrCreate }
+        - name: varlog
+          hostPath: { path: /var/log }
+        # The files /var/log/containers links to (minikube's default Docker runtime).
+        - name: dockercontainers
+          hostPath: { path: /var/lib/docker/containers }

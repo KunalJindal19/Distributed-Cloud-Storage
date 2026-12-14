@@ -1,0 +1,27 @@
+# One-shot: index template + retention in Elasticsearch, data view + dashboard in Kibana
+# (config/setup.sh). "make elk-up" and the Ansible role delete the finished Job first, so it runs
+# again with the current files.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: elk-setup
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1200
+  template:
+    metadata:
+      labels: { app: elk-setup }
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: setup
+          image: curlimages/curl:8.11.1
+          command: ["sh", "/setup/setup.sh"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          volumeMounts:
+            - { name: setup, mountPath: /setup, readOnly: true }
+      volumes:
+        - name: setup
+          configMap: { name: elk-setup }

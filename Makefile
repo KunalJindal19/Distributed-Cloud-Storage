@@ -20,6 +20,7 @@ PLATFORMS ?= linux/amd64,linux/arm64
 COMPOSE_BUILD := docker compose -f docker-compose.yml -f docker-compose.build.yml
 
 .DEFAULT_GOAL := help
+.PHONY: elk-up elk-status elk-check elk-setup-logs elk-down kibana
 .PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs \
         k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs k8s-smoke k8s-resilience \
         ansible-setup ansible-deploy
@@ -95,6 +96,35 @@ k8s-smoke:       ## test the deployment through the Ingress: every endpoint, acc
 
 k8s-resilience:  ## restart, remove ("hardware down") and corrupt workers in the live deployment
 	tests/k8s/resilience.sh
+
+# ---- Logging: the ELK stack (k8s/logging) -----------------------------------------------------------
+ELK_NS     := logging
+KIBANA_URL := http://kibana.local/app/dashboards\#/view/objectstore-overview
+
+elk-up:          ## deploy Elasticsearch, Logstash, Kibana, Filebeat and the dashboard (http://kibana.local)
+	@# A Job cannot be changed: the finished setup Job goes, so it runs again with the current files.
+	$(KUBECTL) -n $(ELK_NS) delete job elk-setup --ignore-not-found
+	$(KUBECTL) -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=180s
+	$(KUBECTL) apply -k k8s/logging
+	@for r in statefulset/elasticsearch deployment/logstash deployment/kibana daemonset/filebeat; do \
+		$(KUBECTL) -n $(ELK_NS) rollout status $$r --timeout=1200s || exit 1; done
+	$(KUBECTL) -n $(ELK_NS) wait --for=condition=complete job/elk-setup --timeout=900s
+	@echo "Kibana: $(KIBANA_URL)"
+
+elk-status:      ## the ELK pods, volume and Kibana's address
+	$(KUBECTL) -n $(ELK_NS) get pods,pvc,svc,ingress -o wide
+
+elk-check:       ## end to end: object store actions appear, parsed, in Elasticsearch; the dashboard exists
+	tests/k8s/elk-check.sh
+
+elk-setup-logs:  ## what the setup Job did (index template, retention, dashboard import)
+	$(KUBECTL) -n $(ELK_NS) logs job/elk-setup
+
+elk-down:        ## remove the ELK stack and the stored logs (the object store is not touched)
+	$(KUBECTL) delete -k k8s/logging --ignore-not-found
+
+kibana:          ## open the Kibana dashboard in a browser
+	@( open "$(KIBANA_URL)" || xdg-open "$(KIBANA_URL)" ) 2>/dev/null || echo "open $(KIBANA_URL)"
 
 # ---- Ansible ---------------------------------------------------------------------------------------
 ansible-setup:   ## prepare the VM (packages, minikube, Jenkins) and deploy; asks for your sudo password

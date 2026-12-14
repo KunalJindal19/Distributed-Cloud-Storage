@@ -1,0 +1,31 @@
+# Every container of the objectstore namespace (controller, workers, toolbox). Kubernetes names the
+# files <pod>_<namespace>_<container>-<id>.log.
+filebeat.inputs:
+  - type: filestream
+    id: objectstore-pods
+    paths:
+      - /var/log/containers/*_objectstore_*.log
+    prospector.scanner.symlinks: true
+    parsers:
+      - container: ~
+      # A Java stack trace is one event: a line that does not start with a date belongs to the one before.
+      - multiline:
+          type: pattern
+          pattern: '^\d{4}-\d{2}-\d{2} '
+          negate: true
+          match: after
+
+processors:
+  - add_kubernetes_metadata:
+      host: ${NODE_NAME}
+      matchers:
+        - logs_path:
+            logs_path: /var/log/containers/
+  - drop_fields:
+      fields: [agent, ecs, input, host.name, kubernetes.node.labels, kubernetes.namespace_labels]
+      ignore_missing: true
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: warning

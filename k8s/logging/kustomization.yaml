@@ -1,0 +1,55 @@
+# Logging and monitoring: the ELK stack for the object store's logs.
+#
+#   Filebeat (DaemonSet)  reads the log files of every pod in the "objectstore" namespace on the node
+#        |  beats protocol, port 5044
+#   Logstash              parses each line (level, category, HTTP request, object, worker events, ...)
+#        |
+#   Elasticsearch         stores them: one index per day (objectstore-logs-YYYY.MM.DD), kept 7 days
+#        |
+#   Kibana                http://kibana.local : the "Object store" dashboard (provisioned by the elk-setup Job)
+#
+# Deploy: make elk-up (or the Ansible role "elk"). Sized for minikube with 6 GB next to the object store.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: logging
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: elk
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - elasticsearch.yaml
+  - logstash.yaml
+  - kibana.yaml
+  - filebeat.yaml
+  - setup.yaml
+
+# A config change gets a new name (a hash suffix), so the pods using it are replaced with the new config.
+configMapGenerator:
+  - name: logstash-pipeline
+    files:
+      - logstash.conf=config/logstash.conf
+  - name: logstash-settings
+    files:
+      - logstash.yml=config/logstash.yml
+  - name: filebeat-config
+    files:
+      - filebeat.yml=config/filebeat.yml
+  - name: elk-setup
+    files:
+      - setup.sh=config/setup.sh
+      - ilm-policy.json=config/ilm-policy.json
+      - index-template.json=config/index-template.json
+      - kibana-objects.ndjson=config/kibana-objects.ndjson
+
+images:
+  - name: docker.elastic.co/elasticsearch/elasticsearch
+    newTag: 8.15.3
+  - name: docker.elastic.co/logstash/logstash
+    newTag: 8.15.3
+  - name: docker.elastic.co/kibana/kibana
+    newTag: 8.15.3
+  - name: docker.elastic.co/beats/filebeat
+    newTag: 8.15.3

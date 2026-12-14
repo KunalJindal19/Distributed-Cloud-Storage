@@ -98,6 +98,11 @@ make k8s-up            # kubectl apply -k k8s/overlays/minikube, then waits unti
 ([`ansible/`](ansible)); the running deployment is tested by [`tests/k8s/smoke.sh`](tests/k8s/smoke.sh) and
 [`tests/k8s/resilience.sh`](tests/k8s/resilience.sh). Setup and usage: [`docs/devops.md`](docs/devops.md).
 
+**Logs (ELK).** Filebeat collects every pod's log, Logstash parses it (level, object, size, route, status,
+latency, event type), Elasticsearch stores it and a Kibana dashboard at `http://kibana.local` shows uploads,
+downloads, errors, request latency and worker state changes ([`k8s/logging/`](k8s/logging); `make elk-up`,
+`make elk-check`).
+
 ## Quick start
 
 **Prerequisites:** Docker Engine or Docker Desktop with Compose v2, plus `bash`, `curl`, `make` and
@@ -1988,8 +1993,8 @@ millisecond timestamps (an update in the same second must show a later `updated_
 ├── docker-compose.chaos.yml    fault injection on (used by the chaos test)
 ├── docker-compose.showcase.yml every message traced, state printed every 10 s (used by showcase.sh)
 ├── Dockerfile                  multi-stage build: controller, worker, client
-├── k8s/                       Kubernetes manifests (kustomize): base + minikube overlays
-├── ansible/                   Ansible: site.yml (VM setup), deploy.yml, roles common/minikube/jenkins/objectstore
+├── k8s/                       Kubernetes manifests (kustomize): base + minikube overlays; logging/ = ELK stack
+├── ansible/                   Ansible: site.yml (VM setup), deploy.yml, roles common/minikube/jenkins/objectstore/elk
 ├── Jenkinsfile                CI/CD: build, test, publish, deploy, test the deployment
 ├── docs/devops.md             how to set up and run Ansible, Jenkins and the deployment tests
 ├── Makefile                    up / down / status / fsck / stop / start / pause / corrupt / test / scenarios / chaos / demo / showcase

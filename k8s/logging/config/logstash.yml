@@ -1,0 +1,4 @@
+api.http.host: "0.0.0.0"          # the readiness probe
+pipeline.workers: 1
+pipeline.ecs_compatibility: disabled  # keep the field names below as they are
+xpack.monitoring.enabled: false

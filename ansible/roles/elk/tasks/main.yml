@@ -1,0 +1,36 @@
+# The ELK stack in the "logging" namespace (k8s/logging): Filebeat -> Logstash -> Elasticsearch -> Kibana,
+# with the dashboard provisioned. Infrastructure, not part of a release: Jenkins (whose account only
+# reaches the objectstore namespace) never touches it. The first run pulls ~3 GB of images.
+- name: Remove the finished setup Job (a Job cannot be changed; it runs again with the current files)
+  ansible.builtin.command: kubectl -n {{ elk_namespace }} delete job elk-setup --ignore-not-found
+  changed_when: false
+
+- name: Wait for the ingress controller (Kibana's Ingress)
+  ansible.builtin.command: >
+    kubectl -n ingress-nginx wait --for=condition=ready pod
+    -l app.kubernetes.io/component=controller --timeout=300s
+  changed_when: false
+
+- name: Apply the ELK stack
+  ansible.builtin.command: kubectl apply -k {{ repo_dir }}/k8s/logging
+  register: elk_applied
+  changed_when: "'configured' in elk_applied.stdout or 'created' in elk_applied.stdout"
+
+- name: Wait for Elasticsearch, Logstash, Kibana and Filebeat
+  ansible.builtin.command: >
+    kubectl -n {{ elk_namespace }} rollout status {{ item }} --timeout={{ elk_timeout }}
+  loop:
+    - statefulset/elasticsearch
+    - deployment/logstash
+    - deployment/kibana
+    - daemonset/filebeat
+  changed_when: false
+
+- name: Wait for the index template, retention policy and dashboard (the elk-setup Job)
+  ansible.builtin.command: >
+    kubectl -n {{ elk_namespace }} wait --for=condition=complete job/elk-setup --timeout={{ elk_timeout }}
+  changed_when: false
+
+- name: Where to look
+  ansible.builtin.debug:
+    msg: "Kibana: http://{{ kibana_host }}/app/dashboards#/view/objectstore-overview"

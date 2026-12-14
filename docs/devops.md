@@ -9,14 +9,18 @@
                                     5. tests/k8s/smoke.sh: every endpoint through the Ingress
                                     6. tests/k8s/resilience.sh: restart / remove / corrupt workers
                                     failure in 4-5 ──▶ kubectl rollout undo (previous images)
+                                    7. e-mail with the result
+
+ pod logs ──▶ Filebeat ──▶ Logstash (parse) ──▶ Elasticsearch ──▶ Kibana dashboard (http://kibana.local)
 ```
 
 | Piece | Files |
 |---|---|
-| Configuration management | `ansible/` : `site.yml` (VM setup + first deployment), `deploy.yml` (deploy a tag), roles `common`, `minikube`, `jenkins`, `objectstore` |
+| Configuration management | `ansible/` : `site.yml` (VM setup + first deployment), `deploy.yml` (deploy a tag), roles `common`, `minikube`, `jenkins`, `objectstore`, `elk` |
 | CI/CD | `Jenkinsfile` |
 | Deployment tests | `tests/k8s/smoke.sh`, `tests/k8s/resilience.sh` (helpers in `tests/k8s/lib.sh`) |
 | Kubernetes manifests | `k8s/` (see `k8s/README.md`) |
+| Logging (ELK) | `k8s/logging/` (Elasticsearch, Logstash, Kibana, Filebeat, dashboard), role `elk`, `tests/k8s/elk-check.sh` |
 
 ## 1. Prepare the VM with Ansible (once)
 
@@ -35,9 +39,10 @@ What the roles do:
 | Role | Does |
 |---|---|
 | `common` | installs JDK 21, Maven, make, curl, jq, git, acl; checks Docker, kubectl and minikube |
-| `minikube` | starts minikube if it is not running (4 CPUs, 6 GB), enables `metrics-server` and `ingress`, waits for the ingress controller, points `objectstore.local` at `minikube ip` in `/etc/hosts`, installs a **boot service** (`minikube.service`) so the cluster comes back after a reboot |
+| `minikube` | starts minikube if it is not running (4 CPUs, 6 GB), enables `metrics-server` and `ingress`, waits for the ingress controller, points `objectstore.local` and `kibana.local` at `minikube ip` in `/etc/hosts`, installs a **boot service** (`minikube.service`) so the cluster comes back after a reboot |
 | `jenkins` | adds `jenkins` to the `docker` group; creates a **service account** limited to the `objectstore` namespace (plus reading and cordoning nodes, and reading the ingress controller's pods) and gives Jenkins a kubeconfig for it, not cluster-admin; registers QEMU and creates a multi-arch `buildx` builder for the nightly run; restarts Jenkins |
 | `objectstore` | generates `k8s/overlays/ci` with the image tag, `kubectl apply -k`, waits for the controller, 4 ready workers and the worker rollout |
+| `elk` | `kubectl apply -k k8s/logging`, waits for Elasticsearch, Logstash, Kibana and Filebeat, then for the setup Job that loads the index template, the retention policy and the Kibana dashboard |
 
 Re-run `make ansible-setup` after a VM reboot or a `minikube delete` (QEMU registration, the minikube
 IP and jenkins' kubeconfig can change). Deploy a given tag by hand: `make ansible-deploy TAG=5.2.0`.
@@ -133,6 +138,54 @@ re-registered and resynced, so downloads never fail. The controller (one replica
 few seconds plus safe mode (writes answer 503 with `Retry-After`; clients retry). Refresh
 `http://objectstore.local/app` and the new version is there.
 
+## 4. Logs: the ELK stack
+
+Everything the controller and the workers log goes to Elasticsearch and is shown on a Kibana dashboard.
+It runs in its own namespace, `logging`, next to the object store (`k8s/logging/`).
+
+| Piece | Kind | Does |
+|---|---|---|
+| Filebeat | DaemonSet | tails `/var/log/containers/*_objectstore_*.log` on the node, joins stack traces into one event, adds the pod, container and node names; sends to Logstash |
+| Logstash | Deployment | parses each line (`timestamp LEVEL [category] text`): level, category, the `key=value` fields (`object`, `name`, `size`, `chunks`, `ms`, `chunk`, `worker`, ...); HTTP lines become `http.method`, `http.route`, `http.status`, `duration_ms`; each line gets an `event` (`upload`, `download`, `delete`, `http_request`, `replicate`, `corruption`, `worker_state`, `sign_in`, `safe_mode`, ...) |
+| Elasticsearch | StatefulSet, 5 Gi volume | one node, a daily index `objectstore-logs-YYYY.MM.DD`; an index template sets the field types and a lifecycle policy deletes indices after 7 days |
+| Kibana | Deployment + Ingress | `http://kibana.local` |
+| `elk-setup` | Job | loads the template, the policy, the data view and the dashboard (`k8s/logging/config/`) |
+
+**Deploy.** `make ansible-setup` deploys it with everything else. On its own:
+
+```bash
+git pull
+make elk-up          # apply k8s/logging and wait (first time: a few minutes for the images)
+make elk-status      # pods, volume, ingress
+make elk-check       # upload, download and delete an object; check each shows up, parsed, in Elasticsearch
+```
+
+On the machine whose browser you use, `kibana.local` must point at the minikube IP, like
+`objectstore.local` (the `minikube` role does this on the VM): `echo "$(minikube ip) kibana.local" | sudo tee -a /etc/hosts`.
+
+**Dashboard** "Object store" (`make kibana`, or `http://kibana.local/app/dashboards#/view/objectstore-overview`;
+last hour, refreshed every 30 s):
+
+| Panel | Shows |
+|---|---|
+| Uploads / Downloads | how many, and how many bytes |
+| HTTP responses by status, Log levels | pies |
+| Log lines over time, by service | controller vs workers over time |
+| Cluster activity over time | uploads, downloads, deletes, replication, corruption, worker state changes over time |
+| Request latency (ms) | average `duration_ms` over time |
+| Endpoints: calls and latency | per route and method: requests, average and maximum latency |
+| Worker state changes | which worker went STALE / DEAD / ALIVE, how often |
+| Warnings and errors | the log lines themselves |
+| Object activity | upload / download / delete lines with object, name and size |
+
+To see it move: upload and download files in `http://objectstore.local/app`, or `make k8s-resilience`
+(the restart, "hardware down" and corruption appear in *Cluster activity over time* and *Worker state changes*).
+In *Discover* any field can be searched, e.g. `event:corruption`, `level:ERROR`, `object_id:<id>`.
+
+**Memory.** ELK requests about 1.7 GiB (Elasticsearch 768 Mi with a 512 MB heap, Kibana 512 Mi, Logstash
+384 Mi, Filebeat 64 Mi), the object store about 2.9 GiB: both fit in minikube's 6 GB.
+`make elk-down` removes the stack **and the stored logs**; the object store is not touched.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -143,3 +196,7 @@ few seconds plus safe mode (writes answer 503 with `Retry-After`; clients retry)
 | Pods `ImagePullBackOff` | the tag is not on Docker Hub: check the *Publish images* stage |
 | `Internal error … validate.nginx.ingress` | the ingress controller was not ready; the playbook waits for it, re-run the build |
 | The webhook does not trigger | check the delivery on GitHub (Settings → Webhooks → Recent deliveries) and that ngrok still runs (its URL changes on every start) |
+| Kibana pod not ready for minutes | normal on first start (it optimises its plugins, ~2-3 min); `kubectl -n logging logs deploy/kibana` |
+| Elasticsearch `Pending` or `OOMKilled` | not enough memory in minikube: `kubectl describe pod -n logging elasticsearch-0`; give minikube more memory or `make elk-down` |
+| The dashboard is missing / `elk-setup` failed | `make elk-setup-logs`; then `make elk-up` runs the Job again |
+| No logs in Kibana | `kubectl -n logging logs ds/filebeat` and `deploy/logstash`; widen the time range; documents tagged `unparsed` are lines that did not match the log format |

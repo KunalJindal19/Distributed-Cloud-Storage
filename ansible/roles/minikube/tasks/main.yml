@@ -29,12 +29,15 @@
   register: minikube_ip
   changed_when: false
 
-- name: Resolve {{ ingress_host }} to minikube (the IP can change when minikube restarts)
+- name: Resolve {{ ingress_host }} and {{ kibana_host }} to minikube (the IP can change when minikube restarts)
   become: true
   ansible.builtin.lineinfile:
     path: /etc/hosts
-    regexp: '\s{{ ingress_host | regex_escape }}$'
-    line: "{{ minikube_ip.stdout }} {{ ingress_host }}"
+    regexp: '\s{{ item | regex_escape }}$'
+    line: "{{ minikube_ip.stdout }} {{ item }}"
+  loop:
+    - "{{ ingress_host }}"
+    - "{{ kibana_host }}"
 
 # minikube does not come back by itself after a reboot. A boot service starts it as its owner, so the
 # cluster is up before anyone (or Jenkins) needs it. Jenkins never starts or stops it.
