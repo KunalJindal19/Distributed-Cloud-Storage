@@ -82,3 +82,18 @@
     name: minikube
     enabled: true
     daemon_reload: true
+
+# Every deployment pulls a new set of images into minikube and the old ones stay: within weeks they fill
+# the disk (and then no image can be pulled at all, not even Elasticsearch's). Nightly, after the 2 a.m.
+# Jenkins run, the images no container uses and older than a day are removed. Running pods keep theirs;
+# a rollback pulls an older version again from Docker Hub.
+- name: Remove unused images inside minikube every night
+  become: true
+  ansible.builtin.cron:
+    name: objectstore - unused images in minikube
+    user: "{{ minikube_user }}"
+    minute: "30"
+    hour: "3"
+    job: >-
+      HOME={{ ansible_facts.getent_passwd[minikube_user][4] }}
+      {{ minikube_path.stdout }} ssh -- docker image prune -a -f --filter until=24h > /dev/null 2>&1

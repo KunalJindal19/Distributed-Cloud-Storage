@@ -37,6 +37,8 @@
   .brand-mark { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
   .brand-mark svg { width: 18px; height: 18px; }
   .brand small { font-weight: 500; color: var(--muted); font-size: 13px; }
+  .release { font-weight: 600; font-size: 12px; color: var(--accent); background: var(--accent-soft);
+             padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
   .spacer { flex: 1; }
   .chip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; font-weight: 600;
           font-size: 13px; background: var(--idle-bg); color: var(--idle); white-space: nowrap; }
@@ -245,6 +247,8 @@
         </svg>
       </div>
       <div>Object Store <small>distributed, 2 copies of every chunk</small></div>
+      <!-- The release this page belongs to; devops-demo.sh changes it to show a push going live. -->
+      <span class="release" id="release" title="release">v6</span>
     </div>
     <div class="spacer"></div>
     <span id="status-chip" class="chip" title="cluster status">connecting…</span>

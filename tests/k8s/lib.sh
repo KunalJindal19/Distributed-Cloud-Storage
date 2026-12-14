@@ -2,15 +2,20 @@
 #
 #   BASE_URL        where the controller is reached (default http://objectstore.local, the Ingress)
 #   ADMIN_EMAIL     admin account (default admin@gmail.com)
-#   ADMIN_PASSWORD  its password (default admin123)
+#   ADMIN_PASSWORD  its password (default: the deployed one, from the Secret objectstore-secrets that
+#                   Ansible fills from the Vault; admin123 if it cannot be read)
 #   K8S_NS          namespace (default objectstore)
 
 BASE_URL="${BASE_URL:-http://objectstore.local}"
 API="$BASE_URL/api/v1"
-ADMIN_EMAIL="${ADMIN_EMAIL:-admin@gmail.com}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin123}"
-ADMIN="$ADMIN_EMAIL:$ADMIN_PASSWORD"
 K8S_NS="${K8S_NS:-objectstore}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@gmail.com}"
+if [ -z "${ADMIN_PASSWORD:-}" ]; then
+    ADMIN_PASSWORD=$(kubectl -n "$K8S_NS" get secret objectstore-secrets \
+        -o jsonpath='{.data.ADMIN_PASSWORD}' 2>/dev/null | base64 -d 2>/dev/null) || ADMIN_PASSWORD=""
+    ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin123}"
+fi
+ADMIN="$ADMIN_EMAIL:$ADMIN_PASSWORD"
 
 PASSED=0
 FAILED=0

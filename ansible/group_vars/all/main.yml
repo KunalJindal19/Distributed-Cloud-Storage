@@ -1,4 +1,6 @@
 # Settings shared by every role. Override any of them with -e name=value.
+# The secrets are next to this file, in vault.yml: encrypted with Ansible Vault (make vault-init creates
+# it, make vault-edit changes it). Their names start with vault_.
 
 # The repository checkout the playbooks deploy from (the Jenkins workspace, or your clone).
 repo_dir: "{{ playbook_dir | dirname }}"

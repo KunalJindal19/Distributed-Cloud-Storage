@@ -22,6 +22,9 @@ pipeline {
                         'architecture + smoke test. full: amd64 + arm64 images + smoke + resilience test')
         string(name: 'DOCKERHUB_CREDENTIALS', defaultValue: 'dockerhub',
                 description: 'ID of the Jenkins credential (Docker Hub username + access token); the images go to that account')
+        string(name: 'VAULT_CREDENTIALS', defaultValue: 'ansible-vault-password',
+                description: 'ID of the Jenkins credential (Secret file) holding the Ansible Vault password that ' +
+                        'opens ansible/group_vars/all/vault.yml (the admin password of the deployment)')
         choice(name: 'K8S_OVERLAY', choices: ['minikube', 'minikube-nodeport'],
                 description: 'minikube: through the Ingress (objectstore.local). minikube-nodeport: without the ingress addon')
         string(name: 'NOTIFY_EMAIL', defaultValue: '',
@@ -52,6 +55,7 @@ pipeline {
                     String mode = params.MODE ?: 'auto'
                     env.DEPLOY_OVERLAY = params.K8S_OVERLAY ?: 'minikube'
                     env.DOCKERHUB_CREDENTIALS_ID = params.DOCKERHUB_CREDENTIALS ?: 'dockerhub'
+                    env.VAULT_CREDENTIALS_ID = params.VAULT_CREDENTIALS ?: 'ansible-vault-password'
                     boolean nightly = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
                     env.FULL_RUN = (mode == 'full' || (mode == 'auto' && nightly)) ? 'true' : 'false'
                 }
@@ -129,12 +133,16 @@ pipeline {
         stage('Deploy to Kubernetes') {
             steps {
                 script { env.DEPLOY_STARTED = 'true' }
-                // Ansible role "objectstore": the manifests with these images, then it waits for the rolling
-                // update (workers one at a time, each only after the previous one re-registered and resynced).
-                sh '''
-                    ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
-                        -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" -e k8s_overlay="$DEPLOY_OVERLAY"
-                '''
+                // Ansible role "objectstore": the admin password from the Vault into a Kubernetes Secret, the
+                // manifests with these images, then it waits for the rolling update (workers one at a time,
+                // each only after the previous one re-registered and resynced). The vault password is a
+                // temporary file only during this step; Ansible reads it from ANSIBLE_VAULT_PASSWORD_FILE.
+                withCredentials([file(credentialsId: env.VAULT_CREDENTIALS_ID, variable: 'ANSIBLE_VAULT_PASSWORD_FILE')]) {
+                    sh '''
+                        ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
+                            -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" -e k8s_overlay="$DEPLOY_OVERLAY"
+                    '''
+                }
             }
         }
 
@@ -154,6 +162,22 @@ pipeline {
     }
 
     post {
+        success {
+            // Every build adds images and build cache; left alone they fill the disk within weeks. Kept:
+            // this build's images and up to 3 GB of build cache (the next build stays fast). The older
+            // images remain on Docker Hub, so a rollback pulls them again. Inside minikube, a nightly job
+            // installed by Ansible (roles/minikube) removes the images no pod uses.
+            sh '''
+                docker image ls --format '{{.Repository}}:{{.Tag}}' \
+                    | grep -E "^$IMAGE_REPO/objectstore-(controller|worker|client):" \
+                    | grep -vx ".*:$IMAGE_TAG" \
+                    | xargs -r docker rmi > /dev/null 2>&1 || true
+                docker image prune -f > /dev/null 2>&1 || true
+                docker buildx prune --builder multi -f --keep-storage 3gb > /dev/null 2>&1 || true
+                docker builder prune -f --keep-storage 1gb > /dev/null 2>&1 || true
+                echo "Disk after the clean-up: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
+            '''
+        }
         failure {
             script {
                 // A failed deployment or smoke test means the new images are bad: back to the previous ones

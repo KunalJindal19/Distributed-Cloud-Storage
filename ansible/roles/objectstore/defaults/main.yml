@@ -1,2 +1,2 @@
-# Defaults of the deployment role (group_vars/all.yml sets the shared ones).
+# Defaults of the deployment role (group_vars/all/main.yml sets the shared ones).
 k8s_overlay_dir: "{{ repo_dir }}/k8s/overlays/ci"

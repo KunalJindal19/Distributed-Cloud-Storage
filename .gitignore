@@ -41,3 +41,6 @@ prompt_v3_1_scale.md
 
 # --- Kubernetes overlay generated per deployment by Ansible (roles/objectstore) ---
 k8s/overlays/ci/
+
+# --- Ansible Vault password (the encrypted ansible/group_vars/all/vault.yml is versioned; this never) ---
+ansible/.vault-pass

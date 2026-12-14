@@ -103,6 +103,12 @@ latency, event type), Elasticsearch stores it and a Kibana dashboard at `http://
 downloads, errors, request latency and worker state changes ([`k8s/logging/`](k8s/logging); `make elk-up`,
 `make elk-check`).
 
+**Secrets and the demo.** On Kubernetes the admin's password is not in the repository: it is encrypted
+with Ansible Vault (`ansible/group_vars/all/vault.yml`, `make vault-init`) and put into a Kubernetes
+Secret at deploy time. `make devops-demo` runs the whole cycle in one command: a pushed change goes
+through Jenkins to a zero-downtime rolling update, then autoscaling and the logs in Kibana
+([`docs/demo.md`](docs/demo.md)).
+
 ## Quick start
 
 **Prerequisites:** Docker Engine or Docker Desktop with Compose v2, plus `bash`, `curl`, `make` and
@@ -1996,6 +2002,7 @@ millisecond timestamps (an update in the same second must show a later `updated_
 ├── k8s/                       Kubernetes manifests (kustomize): base + minikube overlays; logging/ = ELK stack
 ├── ansible/                   Ansible: site.yml (VM setup), deploy.yml, roles common/minikube/jenkins/objectstore/elk
 ├── Jenkinsfile                CI/CD: build, test, publish, deploy, test the deployment
+├── devops-demo.sh             the DevOps cycle in one command (make devops-demo), docs/demo.md
 ├── docs/devops.md             how to set up and run Ansible, Jenkins and the deployment tests
 ├── Makefile                    up / down / status / fsck / stop / start / pause / corrupt / test / scenarios / chaos / demo / showcase
 ├── demo.sh                     the seven demonstrations, self-checking
