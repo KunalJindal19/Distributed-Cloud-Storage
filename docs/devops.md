@@ -248,3 +248,4 @@ step: [`docs/demo.md`](demo.md).
 | Deploy: `Attempting to decrypt but no vault secrets found` | Jenkins: the credential `ansible-vault-password` is missing; by hand: use the make targets (they pass the vault password) |
 | `no space left on device`, pods `ErrImagePull` | `make clean-images`; check `df -h /` (Ubuntu gives `/` half the disk by default: `sudo vgs`, then `sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv`) |
 | Demo: the HPA does not scale up | the load did not reach 70% CPU: `make devops-demo ARGS="--no-push" SCALE_CLIENTS=16`, or `kubectl top pods -n objectstore`; a `Pending` extra worker means minikube is out of memory |
+| Build: `LockFairnessTest` / timing assertions fail, pods in `Error` with restarts at the same moment | the VM ran out of memory (minikube 6 GB + ELK + the build). Check `free -h` and `sudo dmesg -T \| grep -i "killed process"`. Give the VM at least 10 GB (then minikube keeps 6 GB and the build gets the rest) |

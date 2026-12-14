@@ -75,6 +75,12 @@ pipeline {
                     if [ -n "$missing" ]; then
                         echo "Missing on this Jenkins machine:$missing   (run: make ansible-setup)"; exit 1
                     fi
+                    # The build, its tests and minikube share this machine's memory: say so when it is short.
+                    avail_mb=$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || echo 0)
+                    if [ "${avail_mb:-0}" -gt 0 ] && [ "$avail_mb" -lt 1500 ]; then
+                        echo "WARNING: only ${avail_mb} MB of memory available for the build; tests may be slow or"
+                        echo "         pods may be killed (OOM). Give the VM more memory (see docs/devops.md, Troubleshooting)."
+                    fi
                     docker info > /dev/null 2>&1 || { echo "The jenkins user cannot use Docker (run: make ansible-setup, which adds it to the docker group)"; exit 1; }
                     if ! kubectl get nodes; then
                         echo "The Kubernetes cluster is not reachable. Start it as its owner: minikube start"
@@ -96,9 +102,10 @@ pipeline {
         stage('Build and test') {
             steps {
                 // Unit tests and the in-process system tests (a real controller and 4 workers over HTTP).
-                // A CI machine that also runs the cluster is busy: the wall-clock bound of the lock-hold test
-                // gets more slack (it is still checked; 5 ms on an idle machine).
-                sh 'mvn -B -ntp verify -Dobjectstore.test.timingSlackMs=50'
+                // A CI machine that also runs the cluster (and ELK) is busy: the wall-clock bounds of the
+                // lock tests get more slack here. They still catch real starvation (seconds); the strict
+                // 5 ms bound applies to "mvn verify" on a developer's machine.
+                sh 'mvn -B -ntp verify -Dobjectstore.test.timingSlackMs=300'
             }
             post {
                 always {
