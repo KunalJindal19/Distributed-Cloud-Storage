@@ -1,6 +1,17 @@
 # Deploys the object store with image tag {{ image_tag }} and waits until it is ready. Runs without
 # sudo (Jenkins uses it). A new tag is a rolling update: workers are replaced one at a time, each
 # only after the previous one has re-registered and resynced (its readiness probe).
+- name: Check the inputs
+  ansible.builtin.assert:
+    that:
+      - k8s_overlay in ['minikube', 'minikube-nodeport']
+      - image_repo | length > 0
+      - image_tag | length > 0
+    fail_msg: >-
+      k8s_overlay must be minikube or minikube-nodeport (got '{{ k8s_overlay }}'), and image_repo and
+      image_tag must be set (got '{{ image_repo }}' and '{{ image_tag }}')
+    quiet: true
+
 - name: Create the deployment overlay's directory
   ansible.builtin.file:
     path: "{{ k8s_overlay_dir }}"

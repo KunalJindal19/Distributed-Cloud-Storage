@@ -44,10 +44,15 @@ pipeline {
                 script {
                     // Built once, promoted as is: every build publishes and deploys an immutable tag, the commit.
                     env.IMAGE_TAG = sh(returnStdout: true, script: 'git rev-parse --short=12 HEAD').trim()
+                    // Jenkins registers a new parameter only after the first build that declares it, so on that
+                    // build it is empty: fall back to the defaults declared above.
+                    String mode = params.MODE ?: 'auto'
+                    env.DEPLOY_OVERLAY = params.K8S_OVERLAY ?: 'minikube'
+                    env.DOCKERHUB_CREDENTIALS_ID = params.DOCKERHUB_CREDENTIALS ?: 'dockerhub'
                     boolean nightly = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
-                    env.FULL_RUN = (params.MODE == 'full' || (params.MODE == 'auto' && nightly)) ? 'true' : 'false'
+                    env.FULL_RUN = (mode == 'full' || (mode == 'auto' && nightly)) ? 'true' : 'false'
                 }
-                echo "Commit ${env.IMAGE_TAG} on ${env.GIT_BRANCH}: ${env.FULL_RUN == 'true' ? 'full run' : 'quick run'}"
+                echo "Commit ${env.IMAGE_TAG} on ${env.GIT_BRANCH}: ${env.FULL_RUN == 'true' ? 'full run' : 'quick run'}, overlay ${env.DEPLOY_OVERLAY}"
             }
         }
 
@@ -72,8 +77,8 @@ pipeline {
                 '''
                 script {
                     // Where the deployment is reached: the Ingress host, or the node's address for the NodePort.
-                    env.CHECK_INTERNAL_HIDDEN = params.K8S_OVERLAY == 'minikube' ? '1' : '0'
-                    env.BASE_URL = params.K8S_OVERLAY == 'minikube' ? 'http://objectstore.local'
+                    env.CHECK_INTERNAL_HIDDEN = env.DEPLOY_OVERLAY == 'minikube' ? '1' : '0'
+                    env.BASE_URL = env.DEPLOY_OVERLAY == 'minikube' ? 'http://objectstore.local'
                             : 'http://' + sh(returnStdout: true, script:
                                 "kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type==\"InternalIP\")].address}'").trim() + ':30900'
                 }
@@ -98,7 +103,7 @@ pipeline {
         stage('Publish images') {
             steps {
                 // The token only exists inside this block, masked in the log.
-                withCredentials([usernamePassword(credentialsId: params.DOCKERHUB_CREDENTIALS,
+                withCredentials([usernamePassword(credentialsId: env.DOCKERHUB_CREDENTIALS_ID,
                         usernameVariable: 'DOCKERHUB_USER', passwordVariable: 'DOCKERHUB_TOKEN')]) {
                     script { env.IMAGE_REPO = env.DOCKERHUB_USER }
                     sh '''
@@ -125,7 +130,7 @@ pipeline {
                 // update (workers one at a time, each only after the previous one re-registered and resynced).
                 sh '''
                     ansible-playbook -i ansible/inventory.ini ansible/deploy.yml \
-                        -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" -e k8s_overlay="$K8S_OVERLAY"
+                        -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" -e k8s_overlay="$DEPLOY_OVERLAY"
                 '''
             }
         }
@@ -149,12 +154,18 @@ pipeline {
         failure {
             script {
                 // A failed deployment or smoke test means the new images are bad: back to the previous ones
-                // (itself a rolling update). A failed resilience test is reported, not rolled back.
+                // (itself a rolling update). A failed resilience test is reported, not rolled back. Only what
+                // already runs this build's tag is undone: if the deploy failed before applying anything,
+                // undoing would replace the working version with an older one.
                 if (env.DEPLOY_STARTED == 'true' && env.SMOKE_PASSED != 'true') {
                     sh '''
-                        kubectl -n "$K8S_NS" rollout undo statefulset/controller || true
-                        kubectl -n "$K8S_NS" rollout undo statefulset/worker || true
-                        kubectl -n "$K8S_NS" rollout undo deployment/toolbox || true
+                        for r in statefulset/controller statefulset/worker deployment/toolbox; do
+                            image=$(kubectl -n "$K8S_NS" get "$r" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+                            case "$image" in
+                                *":$IMAGE_TAG") kubectl -n "$K8S_NS" rollout undo "$r" || true ;;
+                                *) echo "$r runs $image, not this build's images: left as it is" ;;
+                            esac
+                        done
                     '''
                 }
             }
