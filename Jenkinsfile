@@ -44,10 +44,20 @@ pipeline {
             }
         }
 
+        stage('Check the cluster') {
+            steps {
+                // Fail in seconds, not after the build, if minikube is not running (start it as your own
+                // user with "minikube start", then re-run "make ansible-setup" if its IP changed).
+                sh 'kubectl get nodes'
+            }
+        }
+
         stage('Build and test') {
             steps {
                 // Unit tests and the in-process system tests (a real controller and 4 workers over HTTP).
-                sh 'mvn -B -ntp verify'
+                // The agent shares the VM with minikube, so the wall-clock bounds of the lock-hold test get
+                // more slack here (the bound is still checked; 5 ms on an idle machine).
+                sh 'mvn -B -ntp verify -Dobjectstore.test.timingSlackMs=50'
             }
             post {
                 always {

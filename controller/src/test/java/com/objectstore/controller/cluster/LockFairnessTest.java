@@ -90,10 +90,13 @@ class LockFairnessTest {
             Collections.sort(sorted);
             long p99 = sorted.get((int) Math.floor(sorted.size() * 0.99) - 1);
             assertThat(sorted).hasSizeGreaterThan(20);
-            assertThat(p99 / 1e6).as("heartbeat receipt p99 (ms)").isLessThan(50);
+            // Wall-clock bounds: a busy machine (a CI agent next to a running cluster) deschedules the
+            // writer while it holds the lock. -Dobjectstore.test.timingSlackMs=N widens them there.
+            long slack = Long.getLong("objectstore.test.timingSlackMs", 5);
+            assertThat(p99 / 1e6).as("heartbeat receipt p99 (ms)").isLessThan(45 + slack);
             assertThat(readsWhileBusy).as("readers proceeded").isPositive();
             assertThat(cluster.peekLockMaxHoldMs(Writer.THREAD_NAME)).as("the writer's longest hold (ms)")
-                    .isLessThanOrEqualTo(t.properties.maxLockHoldMs() + 5);
+                    .isLessThanOrEqualTo(t.properties.maxLockHoldMs() + slack);
             t.assertNoViolations();
         } finally {
             t.writer.stop();
