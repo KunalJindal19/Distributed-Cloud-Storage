@@ -25,7 +25,7 @@ pipeline {
         choice(name: 'K8S_OVERLAY', choices: ['minikube', 'minikube-nodeport'],
                 description: 'minikube: through the Ingress (objectstore.local). minikube-nodeport: without the ingress addon')
         string(name: 'NOTIFY_EMAIL', defaultValue: '',
-                description: 'Extra e-mail addresses (comma-separated) told about failed and fixed builds, besides ' +
+                description: 'Extra e-mail addresses (comma-separated) told about this build\'s result, besides ' +
                         'the authors of the commits in the build and whoever started it')
     }
 
@@ -177,13 +177,14 @@ pipeline {
             sh 'docker logout > /dev/null 2>&1 || true'
             sh 'kubectl -n "$K8S_NS" get pods -o wide || true'
         }
-        // E-mail only when something needs attention: a failed or aborted build, and the first good one
-        // after it. Successful builds stay quiet.
-        unsuccessful {
-            script { sendBuildMail(currentBuild.currentResult, true) }   // FAILURE, ABORTED or UNSTABLE
-        }
-        fixed {
-            script { sendBuildMail('FIXED', false) }
+        // An e-mail for every build. "cleanup" runs last, so the mail can say whether a rollback happened.
+        cleanup {
+            script {
+                String result = currentBuild.currentResult                // SUCCESS, FAILURE, ABORTED or UNSTABLE
+                def previous = currentBuild.previousBuild
+                boolean fixed = result == 'SUCCESS' && previous != null && previous.result != 'SUCCESS'
+                sendBuildMail(fixed ? 'FIXED' : result, result != 'SUCCESS')   // the log is attached when it failed
+            }
         }
     }
 }
@@ -191,7 +192,7 @@ pipeline {
 /** E-mails the build's result (Email Extension plugin); a mail problem never changes the build's result. */
 void sendBuildMail(String status, boolean attachLog) {
     String commit = env.IMAGE_TAG ?: 'unknown'
-    String rolledBack = (status != 'FIXED' && env.DEPLOY_STARTED == 'true' && env.SMOKE_PASSED != 'true')
+    String rolledBack = (status != 'FIXED' && status != 'SUCCESS' && env.DEPLOY_STARTED == 'true' && env.SMOKE_PASSED != 'true')
             ? '<p>The deployment was rolled back to the previous images.</p>' : ''
     try {
         emailext(

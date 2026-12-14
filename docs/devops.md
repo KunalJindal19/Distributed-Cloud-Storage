@@ -99,8 +99,9 @@ Nothing in the Jenkinsfile names a user, a machine or a Docker Hub account.
    - **Global properties → Environment variables**: add `BUILD_MAIL_TO` = your address(es),
      comma-separated. Every build mails them, including those a push starts (a push always uses the
      parameters' defaults, so `NOTIFY_EMAIL` only helps for builds started by hand).
-   A failed or aborted build mails the authors of its commits, whoever started it and the addresses in
-   the `NOTIFY_EMAIL` parameter, with the log attached; the first good build after that mails "FIXED".
+   Every build mails its result (SUCCESS, FAILURE, ABORTED, UNSTABLE, or FIXED for the first success
+   after a failure) to the authors of its commits, whoever started it, `BUILD_MAIL_TO` and the addresses
+   in the `NOTIFY_EMAIL` parameter; a failed build's mail has the log attached.
    Without the plugin or SMTP the build only logs "E-mail not sent".
 6. **Build Now** once: Jenkins reads the triggers and parameters from the Jenkinsfile on the first run.
 
@@ -113,7 +114,7 @@ Nothing in the Jenkinsfile names a user, a machine or a Docker Hub account.
 | **Build with Parameters**, `MODE=quick` / `full` | as above | as above |
 
 Other parameters: `DOCKERHUB_CREDENTIALS` (another credential ID), `K8S_OVERLAY` (`minikube-nodeport`
-if the ingress addon is not used), `NOTIFY_EMAIL` (extra addresses for failure / fixed mails).
+if the ingress addon is not used), `NOTIFY_EMAIL` (extra addresses for this build's result mail).
 
 ### What Jenkins does and does not do
 
@@ -125,8 +126,7 @@ if the ingress addon is not used), `NOTIFY_EMAIL` (extra addresses for failure /
 - **Least privilege**: the Docker Hub token exists only inside the publish stage; Kubernetes access is a
   namespace-scoped service account.
 - **Verify and roll back**: a failed deployment or smoke test rolls back to the previous images.
-- **Notify on change**: e-mail on a failed or aborted build and on the first good one after it, never on
-  routine successes.
+- **Notify**: an e-mail with the result of every build (the log attached when it failed).
 
 **Seeing a change live:** workers are replaced one at a time, each only after the previous one has
 re-registered and resynced, so downloads never fail. The controller (one replica by design) restarts in a
