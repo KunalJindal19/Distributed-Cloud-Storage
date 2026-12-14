@@ -89,7 +89,20 @@ Nothing in the Jenkinsfile names a user, a machine or a Docker Hub account.
    from SCM* → Git → the repository URL, branch `*/v6-devops`, script path `Jenkinsfile`.
 4. **The webhook**: expose Jenkins (`ngrok http 8080`), then on GitHub: Settings → Webhooks → payload URL
    `https://<ngrok host>/github-webhook/`, content type `application/json`, push events.
-5. **Build Now** once: Jenkins reads the triggers and parameters from the Jenkinsfile on the first run.
+5. **E-mail** (optional): install the **Email Extension** plugin, then Manage Jenkins → System:
+   - **Jenkins Location → System Admin e-mail address**: the sender, e.g. `Jenkins <you@gmail.com>`.
+   - **Extended E-mail Notification**: SMTP server `smtp.gmail.com`, port `465`, *Use SSL*, and under
+     *Advanced* add credentials (*Username with password*: the Gmail address and a Google **app
+     password**, not the account password; Google Account → Security → 2-Step Verification → App
+     passwords). Default content type *HTML*.
+   - Test it under **E-mail Notification → Test configuration** (same SMTP settings).
+   - **Global properties → Environment variables**: add `BUILD_MAIL_TO` = your address(es),
+     comma-separated. Every build mails them, including those a push starts (a push always uses the
+     parameters' defaults, so `NOTIFY_EMAIL` only helps for builds started by hand).
+   A failed or aborted build mails the authors of its commits, whoever started it and the addresses in
+   the `NOTIFY_EMAIL` parameter, with the log attached; the first good build after that mails "FIXED".
+   Without the plugin or SMTP the build only logs "E-mail not sent".
+6. **Build Now** once: Jenkins reads the triggers and parameters from the Jenkinsfile on the first run.
 
 ### What runs when
 
@@ -100,7 +113,7 @@ Nothing in the Jenkinsfile names a user, a machine or a Docker Hub account.
 | **Build with Parameters**, `MODE=quick` / `full` | as above | as above |
 
 Other parameters: `DOCKERHUB_CREDENTIALS` (another credential ID), `K8S_OVERLAY` (`minikube-nodeport`
-if the ingress addon is not used).
+if the ingress addon is not used), `NOTIFY_EMAIL` (extra addresses for failure / fixed mails).
 
 ### What Jenkins does and does not do
 
@@ -112,6 +125,8 @@ if the ingress addon is not used).
 - **Least privilege**: the Docker Hub token exists only inside the publish stage; Kubernetes access is a
   namespace-scoped service account.
 - **Verify and roll back**: a failed deployment or smoke test rolls back to the previous images.
+- **Notify on change**: e-mail on a failed or aborted build and on the first good one after it, never on
+  routine successes.
 
 **Seeing a change live:** workers are replaced one at a time, each only after the previous one has
 re-registered and resynced, so downloads never fail. The controller (one replica by design) restarts in a

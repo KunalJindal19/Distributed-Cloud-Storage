@@ -24,6 +24,9 @@ pipeline {
                 description: 'ID of the Jenkins credential (Docker Hub username + access token); the images go to that account')
         choice(name: 'K8S_OVERLAY', choices: ['minikube', 'minikube-nodeport'],
                 description: 'minikube: through the Ingress (objectstore.local). minikube-nodeport: without the ingress addon')
+        string(name: 'NOTIFY_EMAIL', defaultValue: '',
+                description: 'Extra e-mail addresses (comma-separated) told about failed and fixed builds, besides ' +
+                        'the authors of the commits in the build and whoever started it')
     }
 
     options {
@@ -174,5 +177,41 @@ pipeline {
             sh 'docker logout > /dev/null 2>&1 || true'
             sh 'kubectl -n "$K8S_NS" get pods -o wide || true'
         }
+        // E-mail only when something needs attention: a failed or aborted build, and the first good one
+        // after it. Successful builds stay quiet.
+        unsuccessful {
+            script { sendBuildMail(currentBuild.currentResult, true) }   // FAILURE, ABORTED or UNSTABLE
+        }
+        fixed {
+            script { sendBuildMail('FIXED', false) }
+        }
+    }
+}
+
+/** E-mails the build's result (Email Extension plugin); a mail problem never changes the build's result. */
+void sendBuildMail(String status, boolean attachLog) {
+    String commit = env.IMAGE_TAG ?: 'unknown'
+    String rolledBack = (status != 'FIXED' && env.DEPLOY_STARTED == 'true' && env.SMOKE_PASSED != 'true')
+            ? '<p>The deployment was rolled back to the previous images.</p>' : ''
+    try {
+        emailext(
+            // NOTIFY_EMAIL for one build; BUILD_MAIL_TO (Manage Jenkins → System → Global properties →
+            // Environment variables) for every build, including the ones a push starts.
+            to: "${params.NOTIFY_EMAIL ?: ''},${env.BUILD_MAIL_TO ?: ''}".replaceAll('^,+|,+$', ''),
+            recipientProviders: [culprits(), developers(), requestor()],
+            subject: "[Jenkins] ${status}: ${env.JOB_NAME} #${env.BUILD_NUMBER} (${env.GIT_BRANCH ?: ''} ${commit})",
+            mimeType: 'text/html',
+            attachLog: attachLog,
+            compressLog: true,
+            body: """<p><b>${status}</b>: ${env.JOB_NAME} #${env.BUILD_NUMBER}, ${env.FULL_RUN == 'true' ? 'full run' : 'quick run'}</p>
+<p>Branch ${env.GIT_BRANCH ?: '?'}, commit ${commit}, images tagged ${commit}</p>
+${rolledBack}
+<p>Build: <a href="${env.BUILD_URL}">${env.BUILD_URL}</a><br>
+Console: <a href="${env.BUILD_URL}console">${env.BUILD_URL}console</a><br>
+Tests: <a href="${env.BUILD_URL}testReport">${env.BUILD_URL}testReport</a></p>
+<p>Last lines of the log:</p><pre>\${BUILD_LOG, maxLines=40, escapeHtml=true}</pre>"""
+        )
+    } catch (Throwable e) {
+        echo "E-mail not sent (${e.class.simpleName}: ${e.message}); install the Email Extension plugin and set up SMTP"
     }
 }
