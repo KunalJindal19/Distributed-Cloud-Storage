@@ -4,11 +4,13 @@ SHELL := /bin/bash
 CONTROLLER_PORT ?= $(shell grep -m1 -oE 'CONTROLLER_PORT:-[0-9]+' docker-compose.yml | cut -d- -f2)
 export CONTROLLER_PORT
 BASE  ?= http://localhost:$(CONTROLLER_PORT)
-# The admin account (sees every object). docker-compose.yml, the scripts and the targets below all
-# use these, so set them here or in the environment to change the admin password everywhere.
+# The admin account (sees every object). Compose and its targets below use admin123 unless you set
+# ADMIN_PASSWORD in the environment or on the command line (make passes it on to the scripts then).
+# The default is deliberately not exported: the Kubernetes scripts read the deployed password from
+# the Secret objectstore-secrets (filled from the Vault), and make k8s-up asks for one.
 ADMIN_EMAIL    ?= admin@gmail.com
 ADMIN_PASSWORD ?= admin123
-export ADMIN_EMAIL ADMIN_PASSWORD
+export ADMIN_EMAIL
 ADMIN_CURL := curl -fsS -u "$(ADMIN_EMAIL):$(ADMIN_PASSWORD)"
 
 # Published images: $(REPO)/objectstore-{controller,worker,client}:$(VERSION). The defaults come from

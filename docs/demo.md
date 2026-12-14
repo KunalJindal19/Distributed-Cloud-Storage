@@ -19,6 +19,22 @@ Open in the browser, side by side: Jenkins (`http://localhost:8080`, the job's p
 (`http://objectstore.local/app`), Kibana (`make kibana`), and GitHub (the repository). Check that ngrok
 still runs (its URL is in the GitHub webhook).
 
+### Pushing from the VM (once)
+
+The demo commits and pushes on the VM, so git there needs your name and a GitHub token. It checks
+both before changing anything.
+
+```bash
+git config --global user.name "<your name>"          # the same as on your laptop: git config user.name
+git config --global user.email "<your e-mail>"       # ... and git config user.email
+git config --global credential.helper 'cache --timeout=604800'   # the token stays in memory, 7 days
+git push                                             # once: user name, then the token as the password
+```
+
+The token: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens,
+only this repository, permission *Contents: Read and write*. After a reboot of the VM, run `git push`
+once more (the cache is in memory only).
+
 ## The run
 
 ```bash
@@ -51,6 +67,8 @@ panels in Kibana.
 | A stage fails | the build e-mails the log and rolls the deployment back; the demo prints FAIL for that step and lists it in the summary |
 | HPA stays at 4 | more load: `SCALE_CLIENTS=16 make devops-demo ARGS="--no-push"`; a `Pending` worker: minikube is out of memory (stop ELK's Kibana for a moment, or skip with `--no-scale`) |
 | Kibana is empty | widen the time range; `make elk-check` |
+| FAIL "the admin password works" | `ADMIN_PASSWORD` set in the shell? `unset ADMIN_PASSWORD`; the scripts read the deployed one from the Secret (`make k8s-admin-password`) |
+| "git does not know who commits" / "git push does not work here" | [Pushing from the VM](#pushing-from-the-vm-once) |
 
 ## Why this project: domain and innovation
 

@@ -107,6 +107,11 @@ check "the secrets are encrypted with Ansible Vault ($VAULT_FILE)" grep -q '^\$A
 check "no password in the Kubernetes manifests" bash -c "! grep -rqi 'ADMIN_PASSWORD=' k8s"
 admin_works() { curl -sf -u "$ADMIN" "$API/cluster/health" > /dev/null; }
 check "the admin password works (read from the Secret Ansible made)" admin_works
+if ! admin_works; then
+    echo "  The steps below need the admin account. If ADMIN_PASSWORD is set in your shell, unset it;" >&2
+    echo "  the deployed password is the one make k8s-admin-password prints." >&2
+    summary; exit 1
+fi
 
 if [ "$PUSH" = 1 ]; then
     step "2. What users see now"
@@ -127,6 +132,17 @@ if [ "$PUSH" = 1 ]; then
     if ! git diff --quiet -- "$PAGE" || ! git diff --cached --quiet; then
         echo "  $PAGE has uncommitted changes, or something is staged: commit or stash it first" >&2; exit 1
     fi
+    # Both before the page changes, so a missing setup never leaves it edited.
+    if ! git var GIT_AUTHOR_IDENT > /dev/null 2>&1; then
+        echo "  git does not know who commits on this machine: set it once with" >&2
+        echo "    git config --global user.name \"<name>\"; git config --global user.email \"<e-mail>\"" >&2
+        exit 1
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 git push -q --dry-run > /dev/null 2>&1; then
+        echo "  git push does not work here without typing a password (or GitHub refused it)." >&2
+        echo "  Store a GitHub token once: see \"Pushing from the VM\" in docs/demo.md" >&2
+        exit 1
+    fi
     LABEL="${LABEL:-release $(date '+%d %b %H:%M')}"
     NEW="$LABEL" perl -pi -e 's/(id="release"[^>]*>)[^<]*</$1$ENV{NEW}</' "$PAGE"
     git --no-pager diff --color=always -U0 -- "$PAGE" | sed 's/^/  /'
@@ -136,8 +152,14 @@ if [ "$PUSH" = 1 ]; then
             git checkout -q -- "$PAGE"; echo "  Nothing pushed (the page is back as it was)."; exit 1
         fi
     fi
-    git commit -q -m "Release label: $LABEL" -- "$PAGE" || exit 1
-    git push -q || { echo "  git push failed" >&2; exit 1; }
+    if ! git commit -q -m "Release label: $LABEL" -- "$PAGE"; then
+        git checkout -q -- "$PAGE"; echo "  git commit failed (the page is back as it was)" >&2; exit 1
+    fi
+    if ! git push -q; then
+        # Undo the commit nobody has seen, so the next run starts from the same state.
+        git reset -q --soft HEAD~1 && git checkout -q HEAD -- "$PAGE"
+        echo "  git push failed: the commit is undone and the page is back as it was" >&2; exit 1
+    fi
     COMMIT=$(git rev-parse HEAD)
     NEW_TAG=$(git rev-parse --short=12 HEAD)
     note "pushed commit $NEW_TAG to $BRANCH: GitHub calls Jenkins' webhook now"
