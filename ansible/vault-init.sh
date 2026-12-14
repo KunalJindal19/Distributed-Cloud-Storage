@@ -36,6 +36,10 @@ if [ -z "$admin" ]; then
     admin=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
     echo "Generated an admin password (make vault-view shows it)"
 fi
+if [ ${#admin} -lt 8 ]; then
+    echo "The admin password needs at least 8 characters: nothing written." >&2
+    exit 1
+fi
 
 quoted=${admin//"'"/"''"}         # YAML single quotes: a quote is written twice
 plain=$(mktemp)
