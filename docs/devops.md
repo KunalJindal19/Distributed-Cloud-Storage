@@ -231,6 +231,20 @@ Jenkins stage as it passes; without them it follows the pipeline through Docker 
 A push takes ~10-15 minutes end to end (313 tests, image build, rolling update). What to say at each
 step: [`docs/demo.md`](demo.md).
 
+## 6. Checking the requirements
+
+```bash
+export JENKINS_USER=<user> JENKINS_TOKEN=<API token>
+make requirements                    # ARGS=--quick: without the load and the restarts
+```
+
+`requirements-check.sh` goes through the project guidelines in their order and collects the proof from
+the real systems: the running images traced back to the Jenkins build and the push that made them, its
+test count, the tags on Docker Hub, the served page compared with the deployed commit, the logs in
+Elasticsearch, the Vault, and the autoscaler under load. Each requirement ends as PROVEN, FAILED or NOT
+PROVEN (with what is missing). It commits and deploys nothing; the full run restarts the workers and the
+controller to measure live patching. The report is saved in `evidence/` (not versioned, no passwords).
+
 ## Troubleshooting
 
 | Symptom | Fix |

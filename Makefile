@@ -22,7 +22,7 @@ PLATFORMS ?= linux/amd64,linux/arm64
 COMPOSE_BUILD := docker compose -f docker-compose.yml -f docker-compose.build.yml
 
 .DEFAULT_GOAL := help
-.PHONY: elk-up elk-status elk-check elk-setup-logs elk-down kibana k8s-admin-password vault-init vault-edit vault-view clean-images devops-demo
+.PHONY: elk-up elk-status elk-check elk-setup-logs elk-down kibana k8s-admin-password vault-init vault-edit vault-view clean-images devops-demo requirements
 .PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs \
         k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs k8s-smoke k8s-resilience \
         ansible-setup ansible-deploy
@@ -172,6 +172,9 @@ clean-images:    ## free disk: unused images (host and inside minikube) and the 
 # ---- The DevOps demonstration --------------------------------------------------------------------------
 devops-demo:     ## one command: push a visible change, follow Jenkins to the live update, then HPA and ELK
 	./devops-demo.sh $(ARGS)
+
+requirements:    ## is every requirement of the guidelines met? Collects the proof (ARGS=--quick: no load, no restarts)
+	./requirements-check.sh $(ARGS)
 
 restart:         ## restart the controller only (workers keep running)
 	docker compose restart controller

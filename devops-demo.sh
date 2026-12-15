@@ -28,11 +28,10 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source tests/k8s/lib.sh
+source tests/k8s/jenkins.sh      # JENKINS_URL, JENKINS_JOB; jenkins PATH, find_job
 need git curl jq kubectl perl
 
 KIBANA_URL="${KIBANA_URL:-http://kibana.local}"
-JENKINS_URL="${JENKINS_URL:-http://localhost:8080}"
-JENKINS_JOB="${JENKINS_JOB:-}"
 SCALE_SECONDS="${SCALE_SECONDS:-240}"
 SCALE_CLIENTS="${SCALE_CLIENTS:-8}"
 DEPLOY_TIMEOUT="${DEPLOY_TIMEOUT:-3600}"
@@ -71,17 +70,6 @@ now() { echo "${EPOCHREALTIME:-$SECONDS}"; }
 image_tag_of() { kube get "$1" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null | sed 's/.*://'; }
 served_label() { curl -sf "$BASE_URL/app" | grep -o 'id="release"[^>]*>[^<]*' | sed 's/.*>//'; }
 es() { kubectl -n "$ELK_NS" exec elasticsearch-0 -- curl -s -H 'Content-Type: application/json' "$@"; }
-
-# ---- Jenkins (optional: followed through its JSON API when it can be read) ----------------------------
-JAUTH=()
-[ -n "${JENKINS_USER:-}" ] && JAUTH=(-u "$JENKINS_USER:${JENKINS_TOKEN:-}")
-jenkins() { curl -sf "${JAUTH[@]}" "$JENKINS_URL/$1"; }
-find_job() {
-    [ -n "$JENKINS_JOB" ] && return 0
-    local jobs
-    jobs=$(jenkins 'api/json?tree=jobs[name,_class]' | jq -r '.jobs[] | select(._class | test("WorkflowJob")) | .name') || return 1
-    [ "$(wc -l <<<"$jobs")" -eq 1 ] && [ -n "$jobs" ] && JENKINS_JOB="$jobs"
-}
 
 # =====================================================================================================
 say "DevOps demo: the object store at $BASE_URL, Kibana at $KIBANA_URL, Jenkins at $JENKINS_URL"
@@ -312,7 +300,7 @@ fi
 step "8. ELK: what the logs recorded"
 sleep 15   # the last lines: Filebeat -> Logstash -> Elasticsearch takes a few seconds
 RANGE="{\"range\": {\"@timestamp\": {\"gte\": \"$START_ISO\"}}}"
-EVENTS=$(es "localhost:9200/objectstore-logs-*/_search" -d "{\"size\": 0, \"query\": $RANGE,
+EVENTS=$(es "localhost:9200/objectstore-logs-*/_search" -d "{\"size\": 0, \"track_total_hits\": true, \"query\": $RANGE,
     \"aggs\": {\"e\": {\"terms\": {\"field\": \"event\", \"size\": 20}},
                \"s\": {\"terms\": {\"field\": \"http.status\", \"size\": 10}},
                \"l\": {\"terms\": {\"field\": \"level\", \"size\": 5}}}}")
