@@ -300,7 +300,7 @@ fi
 step "8. ELK: what the logs recorded"
 sleep 15   # the last lines: Filebeat -> Logstash -> Elasticsearch takes a few seconds
 RANGE="{\"range\": {\"@timestamp\": {\"gte\": \"$START_ISO\"}}}"
-EVENTS=$(es "localhost:9200/objectstore-logs-*/_search" -d "{\"size\": 0, \"query\": $RANGE,
+EVENTS=$(es "localhost:9200/objectstore-logs-*/_search" -d "{\"size\": 0, \"track_total_hits\": true, \"query\": $RANGE,
     \"aggs\": {\"e\": {\"terms\": {\"field\": \"event\", \"size\": 20}},
                \"s\": {\"terms\": {\"field\": \"http.status\", \"size\": 10}},
                \"l\": {\"terms\": {\"field\": \"level\", \"size\": 5}}}}")

@@ -123,7 +123,7 @@ prove "the pipeline is code (Jenkinsfile) and declares githubPush(), the GitHub 
     bash -c "grep -q '^pipeline {' Jenkinsfile && grep -Eq '^ *githubPush\(\)' Jenkinsfile"
 TAG=$(image_of statefulset/controller | sed 's/.*://')
 BUILDS="" PUSH_BUILD="" LIVE_BUILD=""
-NEED_TOKEN="export JENKINS_USER and JENKINS_TOKEN (Jenkins > your name > Security > API Token), and JENKINS_JOB if the job is not found"
+NEED_TOKEN=""
 if find_job; then
     BUILDS=$(jenkins "job/$JENKINS_JOB/api/json?tree=builds[number,result,building,timestamp,duration,actions[causes[_class,shortDescription],lastBuiltRevision[SHA1],totalCount,failCount]]{0,50}" \
         | jq -c '[.builds[]? | {number, result, building, timestamp, minutes: ((.duration // 0) / 60000 | floor),
@@ -134,7 +134,9 @@ if find_job; then
               tests: ([.actions[]?.totalCount? // empty][0] // 0),
               failures: ([.actions[]?.failCount? // empty][0] // 0)}]' 2>/dev/null)
 fi
-if [ -n "$BUILDS" ] && [ "$BUILDS" != "[]" ]; then
+[ "$BUILDS" = "[]" ] && BUILDS=""
+[ -z "$BUILDS" ] && NEED_TOKEN=$(jenkins_problem)
+if [ -n "$BUILDS" ]; then
     note "job $JENKINS_JOB, the latest builds:"
     jq -r '.[:8][] | "#\(.number)  \(if .building then "RUNNING" else .result end)  \(.timestamp / 1000 | floor | strftime("%d %b %H:%M UTC"))  \(.minutes) min  \(.sha[:12])  \(.cause)"' <<<"$BUILDS" | show
     PUSH_BUILD=$(jq -c '[.[] | select(.push and .result == "SUCCESS")][0] // empty' <<<"$BUILDS")
@@ -179,7 +181,7 @@ if [ -n "$LIVE_BUILD" ]; then
     RECAP=$(jenkins "job/$JENKINS_JOB/$n/consoleText" | grep -A1 'PLAY RECAP' | grep 'ok=' | tail -1 | sed 's/.*localhost/localhost/')
     prove "Jenkins build #$n deployed with Ansible: ${RECAP:-no PLAY RECAP in its log}" grep -Eq 'unreachable=0 +failed=0' <<<"$RECAP"
 else
-    unproven "Jenkins deploys with Ansible" "needs the log of the build that made the running version ($NEED_TOKEN)"
+    unproven "Jenkins deploys with Ansible" "needs the log of the build that made the running version (${NEED_TOKEN:-it is not among the last 50})"
 fi
 
 # ======================================================================================================
@@ -223,6 +225,8 @@ if [ -n "$REMOTE_SHA" ] && [ -n "$TAG" ]; then
         prove "the latest commit on GitHub is the one that runs" true
     elif [ -n "$BUILDS" ] && jq -e 'any(.building)' <<<"$BUILDS" > /dev/null; then
         unproven "the latest commit on GitHub is the one that runs" "a build is running now: run this again when it has finished"
+    elif [ -z "$BUILDS" ]; then
+        unproven "the latest commit on GitHub (${REMOTE_SHA:0:12}) is the one that runs" "its build is still running, failed, or did not start: look in Jenkins"
     else
         failed "the latest commit on GitHub (${REMOTE_SHA:0:12}) is not deployed: its build failed or did not start"
     fi
@@ -291,6 +295,8 @@ prove "each role has its own tasks" bash -c "for r in $(paste -sd' ' - <<<"$ROLE
 # ======================================================================================================
 BUSY=""      # why the live deployment must not be disturbed now
 [ -n "$BUILDS" ] && jq -e 'any(.building)' <<<"$BUILDS" > /dev/null && BUSY="a Jenkins build is running: run this again when it has finished"
+[ -z "$BUILDS" ] && [ "${REMOTE_SHA:0:12}" != "$TAG" ] &&
+    BUSY="the latest commit is not deployed and Jenkins is not readable, so its build may be running now"
 [ "$QUICK" = 1 ] && BUSY="left out by --quick"
 
 requirement "Encouraged: live patching (an update without downtime)"
@@ -331,8 +337,9 @@ fi
 
 # ======================================================================================================
 requirement "Advanced: Kubernetes HPA (dynamic scaling)"
-prove "the autoscaler reads the workers' CPU" bash -c \
-    "kubectl -n $K8S_NS get hpa worker -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' | grep -q '[0-9]'"
+# Just after the workers were replaced, the metrics server has not measured the new pods yet.
+reads_cpu() { kube get hpa worker -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' | grep -q '[0-9]'; }
+prove "the autoscaler reads the workers' CPU" wait_until 180 reads_cpu
 # Only a scale-up because of load counts, not the first start (1 -> 4 workers).
 scale_ups() {
     kube get events --field-selector reason=SuccessfulRescale -o json 2>/dev/null | jq -r '.items[]
