@@ -17,14 +17,9 @@ resources:
   - network-policy.yaml
   - toolbox.yaml
 
-# The admin's password. Replace it for a real deployment (Vault, in a later stage):
-#   kubectl -n objectstore create secret generic objectstore-secrets --from-literal=ADMIN_PASSWORD=...
-secretGenerator:
-  - name: objectstore-secrets
-    literals:
-      - ADMIN_PASSWORD=admin123
-generatorOptions:
-  disableNameSuffixHash: true      # a stable name, so a secret created by hand (or Vault) can replace it
+# The admin's password is not in the repository. It is the Secret objectstore-secrets (key ADMIN_PASSWORD),
+# created from the encrypted Ansible Vault (ansible/group_vars/all/vault.yml) by the objectstore role,
+# or by "make k8s-up" when deploying without Ansible.
 
 # One place to change the image versions (Jenkins sets the commit's tag here: kustomize edit set image).
 images:

@@ -1,0 +1,9 @@
+{
+  "policy": {
+    "_meta": { "description": "Object store logs: one index per day, deleted after 7 days" },
+    "phases": {
+      "hot": { "actions": {} },
+      "delete": { "min_age": "7d", "actions": { "delete": {} } }
+    }
+  }
+}

@@ -5,6 +5,7 @@
 #   minikube     the cluster running, its addons, objectstore.local in /etc/hosts
 #   jenkins      the jenkins user can use Docker, kubectl and a multi-arch image builder
 #   objectstore  deploy the object store and wait until it is ready
+#   elk          Elasticsearch, Logstash, Kibana and Filebeat for its logs, with the dashboard
 - name: Prepare the deployment VM
   hosts: deploy_hosts
   roles:
@@ -12,3 +13,4 @@
     - role: minikube
     - role: jenkins
     - role: objectstore
+    - role: elk

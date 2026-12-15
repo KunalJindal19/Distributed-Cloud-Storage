@@ -1,6 +1,69 @@
 # Deploys the object store with image tag {{ image_tag }} and waits until it is ready. Runs without
 # sudo (Jenkins uses it). A new tag is a rolling update: workers are replaced one at a time, each
 # only after the previous one has re-registered and resynced (its readiness probe).
+- name: Read the version that is running (no image tag given)
+  when: image_tag | length == 0
+  ansible.builtin.command: >
+    kubectl -n {{ k8s_namespace }} get statefulset controller
+    -o jsonpath={.spec.template.spec.containers[0].image}
+  register: running_image
+  changed_when: false
+  failed_when: false
+
+- name: Keep the running version, or image_tag_default on a first deployment
+  when: image_tag | length == 0
+  vars:
+    running: "{{ running_image.stdout | default('') }}"
+  ansible.builtin.set_fact:
+    image_repo: "{{ running.split('/objectstore-controller:')[0] if '/objectstore-controller:' in running else image_repo }}"
+    image_tag: "{{ running.split(':')[-1] if '/objectstore-controller:' in running else image_tag_default }}"
+
+- name: Check the inputs
+  ansible.builtin.assert:
+    that:
+      - k8s_overlay in ['minikube', 'minikube-nodeport']
+      - image_repo | length > 0
+      - image_tag | length > 0
+    fail_msg: >-
+      k8s_overlay must be minikube or minikube-nodeport (got '{{ k8s_overlay }}'), and image_repo and
+      image_tag must be set (got '{{ image_repo }}' and '{{ image_tag }}')
+    quiet: true
+
+- name: Check that the secrets are there (group_vars/all/vault.yml, Ansible Vault)
+  ansible.builtin.assert:
+    that:
+      - vault_admin_password is defined
+      - vault_admin_password | length >= 8
+    fail_msg: >-
+      vault_admin_password is missing or shorter than 8 characters. Create the encrypted secrets with
+      "make vault-init" (once), and run Ansible with the vault password (the make targets and Jenkins do).
+    quiet: true
+  no_log: true
+
+# The admin's password comes from the vault, never from a file in the repository: Ansible puts it in a
+# Kubernetes Secret (through stdin, so it is not in any command line or file), and the controller and
+# the toolbox read it from there (secretKeyRef).
+- name: Create the namespace
+  ansible.builtin.shell: >
+    kubectl create namespace {{ k8s_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+  register: namespace_created
+  changed_when: "'created' in namespace_created.stdout"
+
+- name: Store the admin password in the Secret objectstore-secrets
+  ansible.builtin.shell: >
+    set -o pipefail &&
+    kubectl -n {{ k8s_namespace }} create secret generic objectstore-secrets
+    --from-file=ADMIN_PASSWORD=/dev/stdin --dry-run=client -o yaml
+    | kubectl label --local -f - app.kubernetes.io/part-of=objectstore -o yaml
+    | kubectl apply -f -
+  args:
+    executable: /bin/bash
+    stdin: "{{ vault_admin_password }}"
+    stdin_add_newline: false
+  register: admin_secret
+  changed_when: "'configured' in admin_secret.stdout or 'created' in admin_secret.stdout"
+  no_log: true
+
 - name: Create the deployment overlay's directory
   ansible.builtin.file:
     path: "{{ k8s_overlay_dir }}"
@@ -43,6 +106,20 @@
   ansible.builtin.command: >
     kubectl -n {{ k8s_namespace }} rollout status statefulset/worker --timeout={{ rollout_timeout }}
   changed_when: false
+
+# The controller sets the admin's password from ADMIN_PASSWORD when it starts: a changed password takes
+# effect at a restart (a few seconds of safe mode; workers keep running). Not needed when this deployment
+# already replaced the controller (new images): it started with the new Secret.
+- name: Restart the controller and the toolbox for the new admin password
+  when:
+    - admin_secret is changed
+    - namespace_created is not changed
+    - "'statefulset.apps/controller configured' not in applied.stdout"
+  ansible.builtin.shell: |
+    kubectl -n {{ k8s_namespace }} rollout restart statefulset/controller deployment/toolbox
+    kubectl -n {{ k8s_namespace }} rollout status statefulset/controller --timeout={{ rollout_timeout }}
+    kubectl -n {{ k8s_namespace }} rollout status deployment/toolbox --timeout={{ rollout_timeout }}
+  changed_when: true
 
 - name: Read the deployed images
   ansible.builtin.command: >

@@ -1,0 +1,6 @@
+# Deploy (or update) only the ELK stack. No sudo needed:
+#   cd ansible && ansible-playbook elk.yml          (or: make elk-up)
+- name: Deploy the ELK stack to Kubernetes
+  hosts: deploy_hosts
+  roles:
+    - role: elk

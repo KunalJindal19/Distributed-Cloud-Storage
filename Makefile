@@ -4,11 +4,13 @@ SHELL := /bin/bash
 CONTROLLER_PORT ?= $(shell grep -m1 -oE 'CONTROLLER_PORT:-[0-9]+' docker-compose.yml | cut -d- -f2)
 export CONTROLLER_PORT
 BASE  ?= http://localhost:$(CONTROLLER_PORT)
-# The admin account (sees every object). docker-compose.yml, the scripts and the targets below all
-# use these, so set them here or in the environment to change the admin password everywhere.
+# The admin account (sees every object). Compose and its targets below use admin123 unless you set
+# ADMIN_PASSWORD in the environment or on the command line (make passes it on to the scripts then).
+# The default is deliberately not exported: the Kubernetes scripts read the deployed password from
+# the Secret objectstore-secrets (filled from the Vault), and make k8s-up asks for one.
 ADMIN_EMAIL    ?= admin@gmail.com
 ADMIN_PASSWORD ?= admin123
-export ADMIN_EMAIL ADMIN_PASSWORD
+export ADMIN_EMAIL
 ADMIN_CURL := curl -fsS -u "$(ADMIN_EMAIL):$(ADMIN_PASSWORD)"
 
 # Published images: $(REPO)/objectstore-{controller,worker,client}:$(VERSION). The defaults come from
@@ -20,6 +22,7 @@ PLATFORMS ?= linux/amd64,linux/arm64
 COMPOSE_BUILD := docker compose -f docker-compose.yml -f docker-compose.build.yml
 
 .DEFAULT_GOAL := help
+.PHONY: elk-up elk-status elk-check elk-setup-logs elk-down kibana k8s-admin-password vault-init vault-edit vault-view clean-images devops-demo
 .PHONY: help pull publish build up down down-v restart ps logs status fsck app dashboard stop start pause unpause where corrupt corrupt-meta rmchunk rmmeta quarantine test test-scale scenarios chaos demo showcase showcase-up showcase-logs \
         k8s-up k8s-status k8s-down k8s-down-v k8s-oscli k8s-logs k8s-smoke k8s-resilience \
         ansible-setup ansible-deploy
@@ -67,12 +70,25 @@ k8s-up:          ## deploy to Kubernetes, wait until ready (K8S_OVERLAY=minikube
 		echo "waiting for the ingress controller..."; \
 		$(KUBECTL) -n ingress-nginx wait --for=condition=ready pod \
 			-l app.kubernetes.io/component=controller --timeout=180s || exit 1; fi
+	@# The admin's password is not in the manifests (Ansible puts it there from the Vault): ask once.
+	@$(KUBECTL) create namespace $(K8S_NS) --dry-run=client -o yaml | $(KUBECTL) apply -f - > /dev/null
+	@if ! $(KUBECTL) -n $(K8S_NS) get secret objectstore-secrets > /dev/null 2>&1; then \
+		pw="$${ADMIN_PASSWORD:-}"; \
+		if [ -z "$$pw" ]; then read -rsp "Choose the admin's password (admin@gmail.com): " pw; echo; fi; \
+		[ -n "$$pw" ] || { echo "no password given"; exit 1; }; \
+		printf '%s' "$$pw" | $(KUBECTL) -n $(K8S_NS) create secret generic objectstore-secrets \
+			--from-file=ADMIN_PASSWORD=/dev/stdin --dry-run=client -o yaml \
+			| $(KUBECTL) label --local -f - app.kubernetes.io/part-of=objectstore -o yaml \
+			| $(KUBECTL) apply -f -; fi
 	$(KUBECTL) apply -k k8s/overlays/$(K8S_OVERLAY)
 	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/controller --timeout=300s
 	@until [ "$$($(KUBECTL) -n $(K8S_NS) get statefulset worker -o jsonpath='{.status.readyReplicas}')" -ge 4 ] 2>/dev/null; do \
 		echo "waiting for 4 ready workers..."; sleep 5; done
 	$(KUBECTL) -n $(K8S_NS) rollout status statefulset/worker --timeout=300s
 	@$(MAKE) --no-print-directory k8s-status
+
+k8s-admin-password: ## print the deployed admin password (from the Secret the Vault filled)
+	@$(KUBECTL) -n $(K8S_NS) get secret objectstore-secrets -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d; echo
 
 k8s-status:      ## pods, volumes, autoscaler, services and ingress
 	$(KUBECTL) -n $(K8S_NS) get pods,pvc,hpa,svc,ingress -o wide
@@ -96,12 +112,66 @@ k8s-smoke:       ## test the deployment through the Ingress: every endpoint, acc
 k8s-resilience:  ## restart, remove ("hardware down") and corrupt workers in the live deployment
 	tests/k8s/resilience.sh
 
-# ---- Ansible ---------------------------------------------------------------------------------------
-ansible-setup:   ## prepare the VM (packages, minikube, Jenkins) and deploy; asks for your sudo password
-	cd ansible && ansible-playbook site.yml -K
+# ---- Logging: the ELK stack (k8s/logging) -----------------------------------------------------------
+ELK_NS     := logging
+KIBANA_URL := http://kibana.local/app/dashboards\#/view/objectstore-overview
 
-ansible-deploy:  ## deploy a given image tag: make ansible-deploy TAG=5.2.0
-	cd ansible && ansible-playbook deploy.yml -e image_tag=$(or $(TAG),$(VERSION))
+elk-up:          ## deploy Elasticsearch, Logstash, Kibana, Filebeat and the dashboard (http://kibana.local)
+	@# A Job cannot be changed: the finished setup Job goes, so it runs again with the current files.
+	$(KUBECTL) -n $(ELK_NS) delete job elk-setup --ignore-not-found
+	$(KUBECTL) -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=180s
+	$(KUBECTL) apply -k k8s/logging
+	@for r in statefulset/elasticsearch deployment/logstash deployment/kibana daemonset/filebeat; do \
+		$(KUBECTL) -n $(ELK_NS) rollout status $$r --timeout=1200s || exit 1; done
+	$(KUBECTL) -n $(ELK_NS) wait --for=condition=complete job/elk-setup --timeout=900s
+	@echo "Kibana: $(KIBANA_URL)"
+
+elk-status:      ## the ELK pods, volume and Kibana's address
+	$(KUBECTL) -n $(ELK_NS) get pods,pvc,svc,ingress -o wide
+
+elk-check:       ## end to end: object store actions appear, parsed, in Elasticsearch; the dashboard exists
+	tests/k8s/elk-check.sh
+
+elk-setup-logs:  ## what the setup Job did (index template, retention, dashboard import)
+	$(KUBECTL) -n $(ELK_NS) logs job/elk-setup
+
+elk-down:        ## remove the ELK stack and the stored logs (the object store is not touched)
+	$(KUBECTL) delete -k k8s/logging --ignore-not-found
+
+kibana:          ## open the Kibana dashboard in a browser
+	@( open "$(KIBANA_URL)" || xdg-open "$(KIBANA_URL)" ) 2>/dev/null || echo "open $(KIBANA_URL)"
+
+# ---- Ansible ---------------------------------------------------------------------------------------
+# The secrets (ansible/group_vars/all/vault.yml) are encrypted with Ansible Vault. Its password is read
+# from ansible/.vault-pass (git ignores it) when that exists, else asked for.
+VAULT_ARGS = $(if $(wildcard ansible/.vault-pass),--vault-password-file .vault-pass,--ask-vault-pass)
+
+ansible-setup:   ## prepare the VM (packages, minikube, Jenkins) and deploy; asks for your sudo password
+	cd ansible && ansible-playbook site.yml -K $(VAULT_ARGS)
+
+ansible-deploy:  ## deploy an image tag: make ansible-deploy TAG=<commit>  (no TAG: the running version again)
+	cd ansible && ansible-playbook deploy.yml $(VAULT_ARGS) $(if $(TAG),-e image_tag=$(TAG))
+
+vault-init:      ## create the encrypted secrets (Ansible Vault): asks for a vault password and the admin's
+	ansible/vault-init.sh
+
+vault-edit:      ## change a secret (opens the decrypted file in your editor, encrypts it again)
+	cd ansible && ansible-vault edit $(VAULT_ARGS) group_vars/all/vault.yml
+
+vault-view:      ## show the secrets
+	cd ansible && ansible-vault view $(VAULT_ARGS) group_vars/all/vault.yml
+
+# ---- Disk: every deployment adds images --------------------------------------------------------------
+clean-images:    ## free disk: unused images (host and inside minikube) and the image build cache
+	-minikube ssh -- docker image prune -a -f
+	docker image prune -a -f
+	-docker buildx prune -a -f
+	docker builder prune -a -f
+	@df -h /
+
+# ---- The DevOps demonstration --------------------------------------------------------------------------
+devops-demo:     ## one command: push a visible change, follow Jenkins to the live update, then HPA and ELK
+	./devops-demo.sh $(ARGS)
 
 restart:         ## restart the controller only (workers keep running)
 	docker compose restart controller

@@ -30,7 +30,12 @@ class DirectDeleteSystemTest extends ClusterTest {
         cluster.controllerSetting("objectstore.resync-max-concurrent", "4");
     }
 
-    /** Past the one-time "orphan GC allowed" resyncs (ORPHAN_GC_DELAY = 2 s here), with no worker resyncing. */
+    /**
+     * Past the one-time "orphan GC allowed" resyncs (ORPHAN_GC_DELAY = 2 s here), with no worker resyncing.
+     * Before a test's first upload too: those resyncs run on all 4 workers at once and last up to one 3 s
+     * heartbeat, and a resyncing worker takes no new chunks, so an upload in that window gets 503
+     * insufficient_workers (it did on a busy CI machine, where the cluster's start took longer).
+     */
     private void awaitNoResync() throws InterruptedException {
         Thread.sleep(2500);
         await().atMost(PATIENCE).pollInterval(Duration.ofMillis(50))
@@ -55,9 +60,9 @@ class DirectDeleteSystemTest extends ClusterTest {
 
     @Test
     void aClientDeleteRemovesEveryCopyRightAwayWithoutWaitingForHeartbeats() throws Exception {
+        awaitNoResync();
         String id = api.uploadOk("direct.bin", Api.randomBytes(3 * MIB + 100, 7));        // 4 chunks, 8 copies
         await().atMost(PATIENCE).until(() -> filesOf(id, false).size() == 8);
-        awaitNoResync();
         long sentBefore = counter("deletes_sent_direct");
 
         long started = System.nanoTime();
@@ -78,7 +83,8 @@ class DirectDeleteSystemTest extends ClusterTest {
     }
 
     @Test
-    void aHolderThatCannotBeReachedGetsItsDeletesLaterAndNothingIsLeftBehind() {
+    void aHolderThatCannotBeReachedGetsItsDeletesLaterAndNothingIsLeftBehind() throws Exception {
+        awaitNoResync();
         String id = api.uploadOk("unreachable.bin", Api.randomBytes(2 * MIB, 8));
         String down = api.holders(id, 0).get(0);
         cluster.stopWorker(down);               // still ALIVE to the controller for up to 8 s

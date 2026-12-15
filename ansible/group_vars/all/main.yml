@@ -1,11 +1,16 @@
 # Settings shared by every role. Override any of them with -e name=value.
+# The secrets are next to this file, in vault.yml: encrypted with Ansible Vault (make vault-init creates
+# it, make vault-edit changes it). Their names start with vault_.
 
 # The repository checkout the playbooks deploy from (the Jenkins workspace, or your clone).
 repo_dir: "{{ playbook_dir | dirname }}"
 
-# Docker Hub repository and the image tag to deploy (Jenkins passes the commit's tag).
+# Docker Hub repository and the image tag to deploy. Jenkins passes the commit's tag (-e image_tag=...).
+# Without one, the version already running stays, so re-running site.yml never downgrades what Jenkins
+# deployed; image_tag_default is used only when nothing runs yet.
 image_repo: kunaljindal19
-image_tag: "5.2.0"
+image_tag: ""
+image_tag_default: "5.2.0"
 
 # Kubernetes
 k8s_namespace: objectstore
@@ -13,6 +18,11 @@ k8s_overlay: minikube            # minikube (Ingress) or minikube-nodeport
 k8s_min_workers: 4
 ingress_host: objectstore.local
 rollout_timeout: 600s
+
+# Logging (ELK) in its own namespace; Kibana through the same ingress
+elk_namespace: logging
+kibana_host: kibana.local
+elk_timeout: 1200s               # the first start pulls ~3 GB of images
 
 # minikube (sized for a VM with ~8 GB of RAM)
 minikube_cpus: 4

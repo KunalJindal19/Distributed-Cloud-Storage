@@ -29,12 +29,15 @@
   register: minikube_ip
   changed_when: false
 
-- name: Resolve {{ ingress_host }} to minikube (the IP can change when minikube restarts)
+- name: Resolve {{ ingress_host }} and {{ kibana_host }} to minikube (the IP can change when minikube restarts)
   become: true
   ansible.builtin.lineinfile:
     path: /etc/hosts
-    regexp: '\s{{ ingress_host | regex_escape }}$'
-    line: "{{ minikube_ip.stdout }} {{ ingress_host }}"
+    regexp: '\s{{ item | regex_escape }}$'
+    line: "{{ minikube_ip.stdout }} {{ item }}"
+  loop:
+    - "{{ ingress_host }}"
+    - "{{ kibana_host }}"
 
 # minikube does not come back by itself after a reboot. A boot service starts it as its owner, so the
 # cluster is up before anyone (or Jenkins) needs it. Jenkins never starts or stops it.
@@ -79,3 +82,18 @@
     name: minikube
     enabled: true
     daemon_reload: true
+
+# Every deployment pulls a new set of images into minikube and the old ones stay: within weeks they fill
+# the disk (and then no image can be pulled at all, not even Elasticsearch's). Nightly, after the 2 a.m.
+# Jenkins run, the images no container uses and older than a day are removed. Running pods keep theirs;
+# a rollback pulls an older version again from Docker Hub.
+- name: Remove unused images inside minikube every night
+  become: true
+  ansible.builtin.cron:
+    name: objectstore - unused images in minikube
+    user: "{{ minikube_user }}"
+    minute: "30"
+    hour: "3"
+    job: >-
+      HOME={{ ansible_facts.getent_passwd[minikube_user][4] }}
+      {{ minikube_path.stdout }} ssh -- docker image prune -a -f --filter until=24h > /dev/null 2>&1

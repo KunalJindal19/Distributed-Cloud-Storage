@@ -12,7 +12,7 @@ k8s/
     worker-scaling.yaml          HorizontalPodAutoscaler (4..6 workers) + PodDisruptionBudget
     network-policy.yaml          workers reachable only from this namespace
     toolbox.yaml                 oscli/curl/jq, signed in as the admin
-    kustomization.yaml           namespace, Secret objectstore-secrets (ADMIN_PASSWORD), image tags
+    kustomization.yaml           namespace, image tags (the Secret objectstore-secrets is not here: Vault)
   overlays/minikube/             + Ingress objectstore.local (public paths only)       <- recommended
   overlays/minikube-nodeport/    + NodePort 30900 instead of the Ingress
 ```
@@ -25,7 +25,7 @@ minikube addons enable metrics-server                  # one addon per command
 minikube addons enable ingress
 make k8s-up                                            # = kubectl apply -k k8s/overlays/minikube, then waits
 echo "$(minikube ip) objectstore.local" | sudo tee -a /etc/hosts
-# open http://objectstore.local/app   (admin@gmail.com / admin123)
+# open http://objectstore.local/app   (admin@gmail.com / the password from: make k8s-admin-password)
 ```
 
 Without the ingress addon: `make k8s-up K8S_OVERLAY=minikube-nodeport`, then
@@ -52,7 +52,7 @@ Inside a VM, `objectstore.local` must resolve to `minikube ip` on the machine ru
 | Every worker addressed individually | headless Service `worker` | Uploads, downloads and repair copies go to one specific worker, so each pod needs its own name (`worker-N.worker.objectstore.svc.cluster.local`), which a headless Service gives every pod automatically. A ClusterIP Service would send a chunk to a random worker. `publishNotReadyAddresses` keeps a pod reachable while not Ready: the protocol, not readiness, decides which workers are used. |
 | Outside access to the controller only | Ingress `objectstore.local` (or NodePort 30900) | Only `/api`, `/app`, `/dashboard`, `/health` and `/` are routed; the worker protocol (`/internal/**`) is never exposed. |
 | Settings | ConfigMaps | The compose values; per-pod values come from the pod's name. |
-| Admin password | Secret `objectstore-secrets` | Replaced by Vault in a later stage. |
+| Admin password | Secret `objectstore-secrets` (`ADMIN_PASSWORD`) | Not in the repository: Ansible creates it from the encrypted Ansible Vault `ansible/group_vars/all/vault.yml`; `make k8s-up` asks for one. Read it: `make k8s-admin-password`. |
 | `stop_grace_period` | `terminationGracePeriodSeconds` 10 (workers) / 5 | Keeps the shutdown ordering the worker checks at start-up (3 s drain < 6 s < 10 s). |
 | Healthchecks | startup, readiness, liveness probes | Below. |
 
