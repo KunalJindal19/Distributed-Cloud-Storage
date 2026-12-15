@@ -2003,6 +2003,7 @@ millisecond timestamps (an update in the same second must show a later `updated_
 ├── ansible/                   Ansible: site.yml (VM setup), deploy.yml, roles common/minikube/jenkins/objectstore/elk
 ├── Jenkinsfile                CI/CD: build, test, publish, deploy, test the deployment
 ├── devops-demo.sh             the DevOps cycle in one command (make devops-demo), docs/demo.md
+├── requirements-check.sh      is every project requirement met? the proof, collected (make requirements)
 ├── docs/devops.md             how to set up and run Ansible, Jenkins and the deployment tests
 ├── Makefile                    up / down / status / fsck / stop / start / pause / corrupt / test / scenarios / chaos / demo / showcase
 ├── demo.sh                     the seven demonstrations, self-checking

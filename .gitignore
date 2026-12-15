@@ -44,3 +44,6 @@ k8s/overlays/ci/
 
 # --- Ansible Vault password (the encrypted ansible/group_vars/all/vault.yml is versioned; this never) ---
 ansible/.vault-pass
+
+# --- Reports of requirements-check.sh (make requirements) ---
+evidence/
